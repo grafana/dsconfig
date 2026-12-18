@@ -3,7 +3,7 @@ module github.com/grafana/dsconfig/schema
 go 1.27.3
 
 require (
-	github.com/grafana/dsconfig/dsconfig v0.0.14
+	github.com/grafana/dsconfig/dsconfig v0.0.15
 	github.com/grafana/grafana-plugin-sdk-go v0.303.3
 	github.com/stretchr/testify v1.12.1
 	k8s.io/kube-openapi v0.0.0-20261124193638-7c5f465a2be7
