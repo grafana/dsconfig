@@ -117,6 +117,10 @@ func WithHandledFields(ids ...string) Option
 
 // WithoutResponseLimit removes the default response size limit.
 func WithoutResponseLimit() Option
+
+// WithAllowedHosts sets the destinations that may receive credentials,
+// each a scheme, host and port.
+func WithAllowedHosts(hosts ...string) Option
 ```
 
 `Options` checks the JSON types of the settings, then starts from `in.HTTPClientOptions(ctx)`, so metric labels, proxy options and TLS version toggles stay as they are. It then **replaces** basic auth, TLS material, SigV4, headers and the request timeout with what `Spec` says. There is no silent fallback to the fixed key names for those. It calls `Provider.New`, not `httpclient.New`, so the SDK's default middlewares remain.
@@ -167,7 +171,7 @@ PDC needs no role yet. The SDK reads `jsonData.enableSecureSocksProxy`, and the 
 
 | Area | Behaviour |
 | --- | --- |
-| Endpoint | Absolute `http` or `https` URL. Anything else is a configuration error. |
+| Endpoint | A base URL is an absolute `http` or `https` URL. Anything else is a configuration error. Some plugins treat the base URL as optional: an instance without one has a nil `Spec.BaseURL` and needs an explicit `WithAllowedHosts` list. With neither, building the client is a configuration error. |
 | Auth | Exactly one method per instance. v1 covers `none`, `basic`, `forwardOAuth`. `bearer`, `apiKey` and OAuth2 follow. |
 | Unapplied settings | `Resolve` returns a configuration error for any connection field that has a value and that it cannot apply, unless the plugin lists it as handled with `WithHandledFields`. Nothing is dropped silently. Settings the builder takes from the SDK options (PDC, dial, keep-alive and pool tuning) count as applied. Step 1 has to settle how a schema marks a field as a connection setting. |
 | TLS | Client certificate and CA apply only when their flag is on. PEM that does not parse is an error. Verification is skipped only when `transport.tlsSkipVerify` is true. |
@@ -207,7 +211,7 @@ A method with no registered authenticator is a configuration error, never an una
 - **Destination binding.** Credentials and secret headers are sent only to the scheme, host and port of the configured endpoint (and, for token exchange, the configured token URL). The check is a middleware that runs on every round trip, so it covers redirects. The builder must install it with `opts.ConfigureMiddleware`, keeping any function already set, and leave `Options.Middlewares` nil, adding its own middlewares (including `WithMiddlewares`) the same way. The guard then stays in place when a plugin overwrites `Middlewares` or calls `httpclient.New` directly. A gRPC client, or a separate client for token exchange, must have the binding applied to it explicitly.
 - **Redirects** to another destination are refused. Same-destination redirects are followed, with Go's limit of 10.
 - **Changed endpoint.** The library sees only current settings. It cannot tell which host a stored secret was saved for. Binding a secret to that host needs a check where settings are saved (open question).
-- **Host restrictions.** The default allow list is the endpoint itself. A wider list has to be explicit. The library does not block private address ranges, because data sources commonly live on private networks.
+- **Host restrictions.** The default allow list is the endpoint itself. A wider list has to be explicit. With no base URL there is no default, and the explicit list is what destination binding checks. The library does not block private address ranges, because data sources commonly live on private networks.
 - **TLS skip verify** is explicit in `Spec` and visible to callers.
 
 ## Conformance tests
