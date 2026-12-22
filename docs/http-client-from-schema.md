@@ -156,7 +156,7 @@ All additive. Because the vocabulary is closed, a plugin needs the new `dsconfig
 | `endpoint.hostPort` | host and port without a scheme |
 | `transport.connectTimeoutSeconds` | connect timeout, separate from request timeout |
 | `auth.apiKey.enabled` | boolean flags such as `apiKeyAuth` |
-| `auth.forwardOAuthToken.allowFallback` | use the configured basic credentials when a request has no user |
+| `auth.forwardOAuthToken.allowFallback` | use the configured basic credentials when a request carries no incoming identity |
 
 PDC needs no role yet. The SDK reads `jsonData.enableSecureSocksProxy`, and the builder keeps that.
 
@@ -171,7 +171,7 @@ PDC needs no role yet. The SDK reads `jsonData.enableSecureSocksProxy`, and the 
 | Proxy / PDC | The transport is always built by the SDK with `ProxyOptions`. Authenticators that fetch tokens must use the same proxy path. |
 | Timeouts | `transport.timeoutSeconds` sets the request timeout. Dial, keep-alive and pool tuning keep SDK values. A wrong JSON type is an error. |
 | Retries | None. The SDK has no retry middleware. A later opt-in could retry idempotent requests and honour `Retry-After`. |
-| Custom headers | From `http.header` roles through the field's `storage` mapping. As with the SDK default order, a custom header overrides the auth method's header. |
+| Custom headers | From `http.header` roles through the field's `storage` mapping. As with the SDK default order, a custom header overrides the auth method's header. With `forwardOAuth`, a custom header that is an identity header (`Authorization`, `X-Id-Token`, `X-Grafana-Id`) is a configuration error. |
 | User identity | See below. |
 | Errors | Typed: configuration (names the field, never the value), missing user identity, destination not allowed. Transport errors keep the SDK's error source. |
 | Health check | Building the client does no I/O. `CheckHealth` uses the same client as queries. Message and code taxonomy are left to the health-check error RFC ([#110](https://github.com/grafana/dsconfig/issues/110)). |
@@ -183,7 +183,7 @@ With `ForwardHTTPHeaders` set, the SDK forwards every HTTP header attached to th
 - Identity is applied per request from the request context and never stored on the client. Users share pooled connections, which is safe only because identity travels in each request.
 - Any token the builder or an authenticator caches is keyed by at least data source UID, settings version, user and scopes.
 - Auth schemes that bind identity to a connection are not supported for user identity.
-- Some requests have no user, for example those from alerting. With `forwardOAuth` they fail before being sent, with the typed error. The exception is an instance that turns on a field with `auth.forwardOAuthToken.allowFallback`: those requests use the configured basic credentials. ClickHouse has such a setting today (`oauthPassThruAllowFallback`).
+- Some requests have no user, for example those from alerting. With `forwardOAuth` they fail before being sent, with the typed error. The exception is an instance that turns on a field with `auth.forwardOAuthToken.allowFallback`: those requests use the configured basic credentials. The fallback applies only when the request carries no incoming identity, meaning none of those identity headers. ClickHouse has such a setting today (`oauthPassThruAllowFallback`).
 
 ### Cloud SDK middleware
 
