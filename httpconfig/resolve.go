@@ -10,6 +10,7 @@ import (
 
 	"github.com/grafana/dsconfig/dsconfig"
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
+	"golang.org/x/net/http/httpguts"
 )
 
 // Storage paths the SDK applies from its own fixed key names.
@@ -143,6 +144,9 @@ func (r *resolver) baseURL() (*url.URL, error) {
 	if err != nil {
 		return nil, err
 	}
+	if value == nil {
+		value = r.defaultOf(dsconfig.RoleEndpointBaseURL)
+	}
 	raw, ok := value.(string)
 	if !ok {
 		return nil, configErrorf(path, "a base URL is required")
@@ -158,38 +162,97 @@ func (r *resolver) baseURL() (*url.URL, error) {
 	return u, nil
 }
 
+// defaultOf returns the schema default of the first field with the role.
+func (r *resolver) defaultOf(role dsconfig.Role) any {
+	for _, f := range r.fields {
+		if f.Role == role && f.DefaultValue != nil {
+			return f.DefaultValue
+		}
+	}
+	return nil
+}
+
 func (r *resolver) auth() (Auth, error) {
 	none := Auth{Method: MethodNone}
 	if err := r.checkAuthSelection(); err != nil {
 		return none, err
 	}
-	// Without a flag in the schema nothing switches stored credentials off, so
-	// leave them unhandled.
-	if !slices.ContainsFunc(r.fields, func(f dsconfig.ConfigField) bool {
-		return f.Role == dsconfig.RoleAuthBasicEnabled
-	}) {
-		return none, nil
-	}
-	basic, err := r.flag(dsconfig.RoleAuthBasicEnabled)
+	method, err := r.method()
 	if err != nil {
 		return none, err
 	}
+	switch method {
+	case MethodBasic:
+		return r.basic()
+	case MethodBearer:
+		return r.bearer()
+	}
+	// Credentials stored for basic auth are switched off by its flag.
+	if r.hasRole(dsconfig.RoleAuthBasicEnabled) {
+		r.take(dsconfig.RoleAuthBasicUsername)
+		r.take(dsconfig.RoleAuthBasicPassword)
+	}
+	return none, nil
+}
+
+// method picks the auth method. The *.enabled flags decide when the schema has
+// any. Otherwise the schema must declare one method or none, and no selector.
+func (r *resolver) method() (Method, error) {
+	if slices.ContainsFunc(r.fields, func(f dsconfig.ConfigField) bool { return isAuthFlag(f.Role) }) {
+		on, err := r.flag(dsconfig.RoleAuthBasicEnabled)
+		if on {
+			return MethodBasic, err
+		}
+		return MethodNone, err
+	}
+	declared := map[string]bool{}
+	for _, f := range r.all {
+		if name, ok := strings.CutPrefix(string(f.Role), "auth."); ok {
+			name, _, _ = strings.Cut(name, ".")
+			declared[name] = true
+		}
+	}
+	switch {
+	case len(declared) == 0:
+		return MethodNone, nil
+	case len(declared) == 1 && declared["basic"]:
+		return MethodBasic, nil
+	case len(declared) == 1 && declared["bearer"]:
+		return MethodBearer, nil
+	}
+	return MethodNone, configErrorf("schema", "cannot tell which auth method is selected")
+}
+
+func (r *resolver) basic() (Auth, error) {
 	username, err := r.str(dsconfig.RoleAuthBasicUsername)
 	if err != nil {
-		return none, err
+		return Auth{}, err
 	}
 	password, err := r.str(dsconfig.RoleAuthBasicPassword)
 	if err != nil {
-		return none, err
-	}
-	if !basic {
-		return none, nil
+		return Auth{}, err
 	}
 	if username == "" || password == "" {
-		return none, configErrorf(string(dsconfig.RoleAuthBasicEnabled), "username and password are both required")
+		return Auth{}, configErrorf("auth.basic", "username and password are both required")
 	}
 	r.handled["root.user"] = true // the schema's username replaces it
 	return Auth{Method: MethodBasic, Username: username, Password: Secret{password}}, nil
+}
+
+func (r *resolver) bearer() (Auth, error) {
+	path, value, err := r.take(dsconfig.RoleAuthBearerToken)
+	if err != nil {
+		return Auth{}, err
+	}
+	token, ok := value.(string)
+	if !ok || !httpguts.ValidHeaderFieldValue(token) {
+		return Auth{}, configErrorf(path, "a valid bearer token is required")
+	}
+	return Auth{Method: MethodBearer, Token: Secret{token}}, nil
+}
+
+func (r *resolver) hasRole(role dsconfig.Role) bool {
+	return slices.ContainsFunc(r.fields, func(f dsconfig.ConfigField) bool { return f.Role == role })
 }
 
 // checkAuthSelection fails on any sign of a method other than none or basic, so

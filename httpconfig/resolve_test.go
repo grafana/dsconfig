@@ -132,7 +132,7 @@ func TestResolveRefuses(t *testing.T) {
 		{"forward OAuth", instance(url, `{"oauthPassThru": true}`, nil), "jsonData.oauthPassThru"},
 		{"basic auth and forward OAuth", instance(url, `{"oauthPassThru": true}`, basicSecret, basicAuth), "jsonData.oauthPassThru"},
 		{"SigV4", instance(url, `{"sigV4Auth": true}`, nil), "jsonData.sigV4Auth"},
-		{"basic auth without a password", instance(url, `{}`, nil, basicAuth), "auth.basic.enabled"},
+		{"basic auth without a password", instance(url, `{}`, nil, basicAuth), "auth.basic"},
 		{"basic auth set in jsonData only", instance(url, `{"basicAuth": true}`, nil), "jsonData.basicAuth"},
 		{"legacy user field", instance(url, `{}`, nil, func(in *backend.DataSourceInstanceSettings) { in.User = "fake-user" }), "root.user"},
 		{"flag as a string", instance(url, `{"tlsAuth": "true"}`, nil), "jsonData.tlsAuth"},
@@ -241,5 +241,95 @@ func TestResolveNeedsAResolvedSchema(t *testing.T) {
 	for _, schema := range []*dsconfig.Schema{nil, unresolved} {
 		_, err := Resolve(schema, instance("http://example.test", `{}`, nil))
 		assertConfigError(t, err, "schema")
+	}
+}
+
+// A schema with one auth method and no selector, shaped like a token API.
+const tokenFields = `,{"id": "t", "key": "authToken", "valueType": "string", "target": "secureJsonData", "role": "auth.bearer.token"}`
+
+func TestResolveSoleAuthMethod(t *testing.T) {
+	const url = "http://example.test"
+	userAndPassword := `,{"id": "n", "key": "username", "valueType": "string", "target": "jsonData", "role": "auth.basic.username"},
+		{"id": "w", "key": "password", "valueType": "string", "target": "secureJsonData", "role": "auth.basic.password"}`
+	tests := []struct {
+		name, fields, jsonData string
+		secure                 map[string]string
+		want                   Auth
+	}{
+		{
+			name: "bearer token", fields: tokenFields, secure: map[string]string{"authToken": "fake-token"},
+			want: Auth{Method: MethodBearer, Token: Secret{"fake-token"}},
+		},
+		{
+			name: "basic without a flag", fields: userAndPassword, jsonData: `{"username": "fake-user"}`,
+			secure: map[string]string{"password": "fake-password"},
+			want:   Auth{Method: MethodBasic, Username: "fake-user", Password: Secret{"fake-password"}},
+		},
+		{name: "no auth fields", want: Auth{Method: MethodNone}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Resolve(schemaOf(t, tt.fields), instance(url, tt.jsonData, tt.secure))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Auth != tt.want {
+				t.Errorf("Auth = %#v, want %#v", got.Auth, tt.want)
+			}
+		})
+	}
+}
+
+func TestResolveRefusesSoleAuthMethod(t *testing.T) {
+	const url = "http://example.test"
+	tests := []struct {
+		name, fields, field string
+		secure              map[string]string
+	}{
+		{name: "missing token", fields: tokenFields, field: "auth.bearer.token"},
+		{
+			name: "token with a line break", fields: tokenFields,
+			secure: map[string]string{"authToken": "fake-token\n"}, field: "secureJsonData.authToken",
+		},
+		{
+			name:   "one method this package does not support",
+			fields: `,{"id": "k", "key": "apiKey", "valueType": "string", "target": "secureJsonData", "role": "auth.apiKey.value"}`,
+			field:  "schema",
+		},
+		{
+			name:   "two methods and nothing to choose between them",
+			fields: tokenFields + `,{"id": "k", "key": "apiKey", "valueType": "string", "target": "secureJsonData", "role": "auth.apiKey.value"}`,
+			secure: map[string]string{"authToken": "fake-token"}, field: "schema",
+		},
+		{
+			name:   "token while the flagged method is off",
+			fields: tokenFields + `,{"id": "b", "key": "basicAuth", "valueType": "boolean", "target": "root", "role": "auth.basic.enabled"}`,
+			secure: map[string]string{"authToken": "fake-token"}, field: "secureJsonData.authToken",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Resolve(schemaOf(t, tt.fields), instance(url, `{}`, tt.secure))
+			assertConfigError(t, err, tt.field)
+		})
+	}
+}
+
+func TestResolveBaseURLDefault(t *testing.T) {
+	schema := parseSchema(t, []byte(`{"schemaVersion": "v1", "pluginType": "t", "pluginName": "T", "fields": [
+		{"id": "url", "key": "url", "valueType": "string", "target": "jsonData", "role": "endpoint.baseUrl",
+		 "defaultValue": "https://example.test"}]}`))
+	for jsonData, want := range map[string]string{
+		`{}`:                              "https://example.test",
+		`{"url": ""}`:                     "https://example.test",
+		`{"url": "http://self.hosted:1"}`: "http://self.hosted:1",
+	} {
+		spec, err := Resolve(schema, instance("", jsonData, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := spec.BaseURL.String(); got != want {
+			t.Errorf("%s: BaseURL = %q, want %q", jsonData, got, want)
+		}
 	}
 }

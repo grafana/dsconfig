@@ -10,8 +10,9 @@ type Method string
 
 // Supported authentication methods.
 const (
-	MethodNone  Method = "none"
-	MethodBasic Method = "basic"
+	MethodNone   Method = "none"
+	MethodBasic  Method = "basic"
+	MethodBearer Method = "bearer"
 )
 
 // Spec is what a client is built from, resolved from a schema and settings.
@@ -24,11 +25,12 @@ type Spec struct {
 	Headers        []Header
 }
 
-// Auth is the method and its credentials.
+// Auth is the method and the credentials it uses.
 type Auth struct {
 	Method   Method
 	Username string
 	Password Secret
+	Token    Secret // bearer
 }
 
 // TLS holds the TLS choices a caller should be able to see. Certificates are
