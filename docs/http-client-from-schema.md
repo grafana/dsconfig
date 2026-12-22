@@ -1,6 +1,6 @@
 # Design: build an HTTP client from instance settings and a dsconfig schema
 
-Status: draft for review. No code yet.
+Status: draft for review. An [MVP](#mvp) of part of it is in [`httpconfig/`](../httpconfig).
 
 ## Summary
 
@@ -26,9 +26,31 @@ Goals:
 
 Non-goals:
 
-- SQL data sources.
+- SQL data sources. A separate `sqlconfig` package may follow.
 - Replacing the SDK client, its middleware chain, or the cloud SDKs.
 - Defining how settings are edited or saved.
+
+## MVP
+
+`httpconfig/` is its own module, `github.com/grafana/dsconfig/httpconfig`, so only its users take its dependencies. It has `Resolve`, `Options` and `NewClient`, and no options yet.
+
+To see the flow from a Sentry-shaped schema to requests, against local test servers with fake credentials:
+
+```console
+cd httpconfig
+GOWORK=off go run ./examples/sentry
+```
+
+It covers the auth methods `none`, `basic` and `bearer`, the base URL, the request timeout, custom headers, TLS skip verify, the destination guard, and whatever the SDK options already carry (certificates, PDC, connection tuning).
+
+Where it is narrower than the design below:
+
+- No expression is evaluated. With a virtual selector, the `*.enabled` flags decide. A selector that writes anything other than those flags is an error, and so is a stored selector with a value.
+- Only the base URL takes its schema default. A base URL is required, as there is no `WithAllowedHosts`.
+- CA and client certificates are applied by the SDK, so they must be stored under its keys. `Spec.TLS` only carries `InsecureSkipVerify`.
+- A connection setting is a field with an `auth.`, `tls.`, `transport.`, `endpoint.` or `http.` role, any field in `secureJsonData`, or a key the SDK acts on. There is no `WithHandledFields`.
+- No `forwardOAuth`, `apiKey`, OAuth2, SigV4, Azure or Google auth, and no forwarding of incoming headers.
+- No default response size limit of its own, no conformance suite and no feature flag.
 
 ## Where we are today
 
@@ -84,7 +106,7 @@ flowchart LR
 
 ### API sketch
 
-Package `github.com/grafana/dsconfig/dsconfig/httpconfig`. The `dsconfig` module already depends on the plugin SDK. The package imports no cloud SDK.
+Package `github.com/grafana/dsconfig/httpconfig`, in its own module. It imports no cloud SDK. This is the full design. The [MVP](#mvp) has part of it.
 
 ```go
 type Method string // "none", "basic", "forwardOAuth", "bearer", "apiKey", "oauth2ClientCredentials", ...
@@ -151,6 +173,7 @@ Proposal:
 - Evaluate `read` with `cel-go` in a restricted environment: only declared non-secret fields are bound, absent values bind to the default or zero value, and `secureJsonData` is never bound. Paths are the canonical style. Ids stay accepted where they are valid identifiers.
 - A stored selector (Infinity) is read directly. When legacy settings have no value, the fallback has to be in the schema as a `read` expression. Today Infinity derives it in Go, and forward OAuth wins over basic auth there. With the SDK client, basic auth wins when both are on. The schema has to state each plugin's order.
 - A schema with no selector uses the `*.enabled` roles. Two of them true is a configuration error.
+- A schema with no selector and no `*.enabled` role that declares one method uses it, and a missing credential is a configuration error. Declaring more than one is a configuration error.
 
 ### Roles to add
 
@@ -172,12 +195,12 @@ PDC needs no role yet. The SDK reads `jsonData.enableSecureSocksProxy`, and the 
 | Area | Behaviour |
 | --- | --- |
 | Endpoint | A base URL is an absolute `http` or `https` URL. Anything else is a configuration error. Some plugins treat the base URL as optional: an instance without one has a nil `Spec.BaseURL` and needs an explicit `WithAllowedHosts` list. With neither, building the client is a configuration error. |
-| Auth | Exactly one method per instance. v1 covers `none`, `basic`, `forwardOAuth`. `bearer`, `apiKey` and OAuth2 follow. |
-| Unapplied settings | `Resolve` returns a configuration error for any connection field that has a value and that it cannot apply, unless the plugin lists it as handled with `WithHandledFields`. Nothing is dropped silently. Settings the builder takes from the SDK options (PDC, dial, keep-alive and pool tuning) count as applied. Step 1 has to settle how a schema marks a field as a connection setting. |
+| Auth | Exactly one method per instance. v1 covers `none`, `basic`, `bearer` and `forwardOAuth`. `apiKey` and OAuth2 follow. |
+| Unapplied settings | `Resolve` returns a configuration error for any connection field that has a value and that it cannot apply, unless the plugin lists it as handled with `WithHandledFields`. Nothing is dropped silently. Settings the builder takes from the SDK options (PDC, dial, keep-alive and pool tuning) count as applied. Whether a role is enough to mark a field as a connection setting is still to be settled. |
 | TLS | Client certificate and CA apply only when their flag is on. PEM that does not parse is an error. Verification is skipped only when `transport.tlsSkipVerify` is true. |
 | Proxy / PDC | The transport is always built by the SDK with `ProxyOptions`. Authenticators that fetch tokens must use the same proxy path. If the settings ask for PDC and the proxy is not available, building the client returns a configuration error. |
 | Timeouts | `transport.timeoutSeconds` sets the request timeout. Dial, keep-alive and pool tuning keep SDK values. JSON types are validated before the SDK is called: a number may be given as a number or a numeric string, which the builder converts, and anything else is a configuration error. The builder never emits a zero timeout: a missing or zero value gets the default. |
-| Response size | Responses have a default size limit, set in step 3. Removing it takes `WithoutResponseLimit`. |
+| Response size | Responses have a default size limit, set in step 2. Removing it takes `WithoutResponseLimit`. |
 | Retries | None. The SDK has no retry middleware. A later opt-in could retry idempotent requests and honour `Retry-After`. |
 | Custom headers | From `http.header` roles through the field's `storage` mapping. As with the SDK default order, a custom header overrides the auth method's header. With `forwardOAuth`, a custom header that is an identity header (`Authorization`, `X-Id-Token`, `X-Grafana-Id`) is a configuration error. |
 | User identity | See below. |
@@ -228,11 +251,11 @@ The contract is tested as settings JSON in, wire behaviour out, with no mocks of
 
 Each step is a separate, small PR. Adoption starts with the candidate plugins below, behind one feature flag.
 
-1. New roles, `FieldOption.authMethod` and the schema lint.
-2. `Resolve` with expression evaluation and golden tests for Zipkin. No networking.
-3. `NewClient` for `none`, `basic`, `forwardOAuth`, TLS, timeout and headers, with the conformance suite.
-4. The feature flag and its shared helper. Then Zipkin and Jaeger adopt, one at a time.
-5. `bearer`, then Sentry adopts.
+1. `Resolve` and `NewClient` for `none`, `basic`, `bearer`, TLS, timeout and headers. The [MVP](#mvp) starts this.
+2. Golden tests for Sentry, the response size limit and the conformance suite.
+3. The feature flag and its shared helper. Then Sentry adopts.
+4. New roles, `FieldOption.authMethod`, the schema lint, expression evaluation and `forwardOAuth`. Then Zipkin and Jaeger adopt, one at a time.
+5. OpenTSDB adopts.
 6. `apiKey` and the AWS authenticator, then Elasticsearch adopts.
 7. OAuth2, the Azure and Google authenticators, then the deferred plugins.
 
@@ -257,14 +280,15 @@ For each plugin:
 
 ### Initial candidates
 
-Ordered by code complexity, simplest first. No usage data was checked. Each plugin also has to embed its schema, and map its selector options with `authMethod` if it has a selector.
+In adoption order. Each plugin also has to embed its schema, and map its selector options with `authMethod` if it has a selector.
 
 | Plugin | Why | Gaps to close first |
 | --- | --- | --- |
-| 1. [Zipkin](https://github.com/grafana/grafana-zipkin-datasource/blob/82075f2c69a5967a40706086f18c1851259506f5/pkg/zipkin/zipkin.go#L22-L31) | Simplest client. Its selector already has `auth.discriminator`. | Its `read` expression uses the dotted pack id `plugin_sdk_settings.basicAuth`, which step 2 does not cover: it is neither a path nor a valid identifier. Rewrite it with paths. |
-| 2. [Jaeger](https://github.com/grafana/grafana-jaeger-datasource/blob/960f40810f5f2ae45cabe299e58b2fdfad627bf4/pkg/jaeger/jaeger.go#L28-L37) | Same shape as Zipkin. | Its selector lacks the role. |
-| 3. [Sentry](https://github.com/grafana/sentry-datasource/blob/6ae05f3a208d15c894fcf60125dd9255a6884b60/pkg/plugin/plugin.go#L50-L73) | First bearer token. | No selector and no `*.enabled` role, so nothing picks `bearer`. The URL is `jsonData.url` with a default. Its schema gives a `timeout` of 0 its own meaning, but the builder never emits a zero timeout, so list this as an intended difference. The plugin's own wrapper sets `Authorization`, so it has to come off the new path. |
-| 4. [Elasticsearch](https://github.com/grafana/grafana-elasticsearch-datasource/blob/58a72d6fc572b2144974ec6b292772f440d362e3/pkg/elasticsearch/elasticsearch.go#L91-L112) | API key and SigV4 (service `es`). Already has an OpenFeature `featureflags` package. | Needs the `auth.apiKey.enabled` role, and `auth.discriminator` moved from `apiKeyAuth` to its selector. |
+| 1. [Sentry](https://github.com/grafana/sentry-datasource/blob/6ae05f3a208d15c894fcf60125dd9255a6884b60/pkg/plugin/plugin.go#L50-L73) | The first target. One auth method, a bearer token, and no selector. | Golden tests and the flag. Its wrapper adds `Authorization` itself, so the plugin drops that on the new path. Intended differences: a `timeout` of 0 gets the default rather than no timeout, and a setting its schema does not declare, such as a custom header, is refused. |
+| 2. [Zipkin](https://github.com/grafana/grafana-zipkin-datasource/blob/82075f2c69a5967a40706086f18c1851259506f5/pkg/zipkin/zipkin.go#L22-L31) | A simple client. Its selector already has `auth.discriminator`. | Its `read` expression uses the dotted pack id `plugin_sdk_settings.basicAuth`, which the proposed evaluator does not cover: it is neither a path nor a valid identifier. Rewrite it with paths. |
+| 3. [Jaeger](https://github.com/grafana/grafana-jaeger-datasource/blob/960f40810f5f2ae45cabe299e58b2fdfad627bf4/pkg/jaeger/jaeger.go#L28-L37) | Same shape as Zipkin. | Its selector lacks the role. |
+| 4. [OpenTSDB](https://github.com/grafana/grafana-opentsdb-datasource/blob/f44b9b5ea158afaa218921319dfac151bf9ba52b/pkg/opentsdb/opentsdb.go#L29-L38) | Plain SDK options and `httpclient.New`. No selector, so the `*.enabled` flags decide. | `oauthPassThru` and `keepCookies` are refused until supported. A `timeout` of 0 gets the default rather than no timeout. |
+| 5. [Elasticsearch](https://github.com/grafana/grafana-elasticsearch-datasource/blob/58a72d6fc572b2144974ec6b292772f440d362e3/pkg/elasticsearch/elasticsearch.go#L91-L112) | API key and SigV4 (service `es`). Already has an OpenFeature `featureflags` package. | Needs the `auth.apiKey.enabled` role, and `auth.discriminator` moved from `apiKeyAuth` to its selector. |
 
 Zipkin and Jaeger do not set `ForwardHTTPHeaders` today. If `forwardOAuth` starts forwarding the user's token for them, the golden tests list it as an intended difference.
 
@@ -273,7 +297,7 @@ Deferred:
 - **Prometheus**: `promlib` is a shared module that other Prometheus data sources import.
 - **Tempo**: the same options also build a gRPC client.
 - **Infinity**: own transport and auth chain.
-- **Graphite**: still part of Grafana itself.
+- **Graphite**: the code that runs today is part of Grafana itself (`pkg/tsdb/graphite`), and alerting depends on it.
 - **Pyroscope**: high blast radius.
 
 The candidates do not exercise OAuth2, Azure or Google auth.
