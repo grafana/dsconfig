@@ -99,7 +99,7 @@ type Spec struct {
     Headers        []Header      // name and Secret value
 }
 
-func Resolve(s *dsconfig.Schema, in backend.DataSourceInstanceSettings) (Spec, error)
+func Resolve(s *dsconfig.Schema, in backend.DataSourceInstanceSettings, o ...Option) (Spec, error)
 
 // Options is for plugins that add their own middleware before building.
 func Options(ctx context.Context, s *dsconfig.Schema, in backend.DataSourceInstanceSettings, o ...Option) (httpclient.Options, error)
@@ -111,6 +111,9 @@ type Authenticator func(ctx context.Context, spec Spec, opts *httpclient.Options
 
 func WithAuthenticator(m Method, a Authenticator) Option
 func WithMiddlewares(m ...httpclient.Middleware) Option
+
+// WithHandledFields lists connection fields the plugin applies itself.
+func WithHandledFields(ids ...string) Option
 ```
 
 `Options` starts from `in.HTTPClientOptions(ctx)`, so metric labels, proxy options and TLS version toggles stay as they are. It then **replaces** basic auth, TLS material, SigV4, headers and the request timeout with what `Spec` says. There is no silent fallback to the fixed key names for those. It calls `Provider.New`, not `httpclient.New`, so the SDK's default middlewares remain.
@@ -163,6 +166,7 @@ PDC needs no role yet. The SDK reads `jsonData.enableSecureSocksProxy`, and the 
 | --- | --- |
 | Endpoint | Absolute `http` or `https` URL. Anything else is a configuration error. |
 | Auth | Exactly one method per instance. v1 covers `none`, `basic`, `forwardOAuth`. `bearer`, `apiKey` and OAuth2 follow. |
+| Unapplied settings | `Resolve` returns a configuration error for any connection field that has a value and that it cannot apply, unless the plugin lists it as handled with `WithHandledFields`. Nothing is dropped silently. Settings the builder takes from the SDK options (PDC, dial, keep-alive and pool tuning) count as applied. Step 1 has to settle how a schema marks a field as a connection setting. |
 | TLS | Client certificate and CA apply only when their flag is on. PEM that does not parse is an error. Verification is skipped only when `transport.tlsSkipVerify` is true. |
 | Proxy / PDC | The transport is always built by the SDK with `ProxyOptions`. Authenticators that fetch tokens must use the same proxy path. |
 | Timeouts | `transport.timeoutSeconds` sets the request timeout. Dial, keep-alive and pool tuning keep SDK values. A wrong JSON type is an error. |
