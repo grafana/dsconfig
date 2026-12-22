@@ -34,11 +34,11 @@ Non-goals:
 
 `httpconfig/` is its own module, `github.com/grafana/dsconfig/httpconfig`, so only its users take its dependencies. It has `Resolve`, `Options` and `NewClient`, and no options yet.
 
-To see the flow from a Sentry-shaped schema to requests, against local test servers with fake credentials:
+To see the flow from an example schema with a bearer token to requests, against local test servers with fake credentials:
 
 ```console
 cd httpconfig
-GOWORK=off go run ./examples/sentry
+GOWORK=off go run ./examples/quickstart
 ```
 
 It covers the auth methods `none`, `basic` and `bearer`, the base URL, the request timeout, custom headers, TLS skip verify, the destination guard, and whatever the SDK options already carry (certificates, PDC, connection tuning).
