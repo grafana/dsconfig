@@ -1,0 +1,70 @@
+{
+  "schemaVersion": "v1",
+  "pluginType": "grafana-sentry-datasource",
+  "pluginName": "Sentry",
+  "fields": [
+    {
+      "id": "jsonData_url",
+      "key": "url",
+      "valueType": "string",
+      "target": "jsonData",
+      "role": "endpoint.baseUrl",
+      "defaultValue": "https://sentry.io"
+    },
+    {
+      "id": "jsonData_orgSlug",
+      "key": "orgSlug",
+      "valueType": "string",
+      "target": "jsonData",
+      "required": true
+    },
+    {
+      "id": "secureJsonData_authToken",
+      "key": "authToken",
+      "valueType": "string",
+      "target": "secureJsonData",
+      "role": "auth.bearer.token",
+      "required": true
+    },
+    {
+      "id": "jsonData_enableSecureSocksProxy",
+      "key": "enableSecureSocksProxy",
+      "valueType": "boolean",
+      "target": "jsonData"
+    },
+    {
+      "id": "jsonData_tlsSkipVerify",
+      "key": "tlsSkipVerify",
+      "valueType": "boolean",
+      "target": "jsonData",
+      "role": "transport.tlsSkipVerify"
+    },
+    {
+      "id": "jsonData_secureSocksProxyUsername",
+      "key": "secureSocksProxyUsername",
+      "valueType": "string",
+      "target": "jsonData"
+    },
+    {
+      "id": "secureJsonData_secureSocksProxyPassword",
+      "key": "secureSocksProxyPassword",
+      "valueType": "string",
+      "target": "secureJsonData"
+    },
+    {
+      "id": "jsonData_timeout",
+      "key": "timeout",
+      "valueType": "number",
+      "target": "jsonData",
+      "role": "transport.timeoutSeconds",
+      "defaultValue": 30
+    },
+    {
+      "id": "jsonData_keepAlive",
+      "key": "keepAlive",
+      "valueType": "number",
+      "target": "jsonData",
+      "defaultValue": 30
+    }
+  ]
+}
