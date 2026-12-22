@@ -48,7 +48,7 @@ Where it is narrower than the design below:
 - No expression is evaluated. With a virtual selector, the `*.enabled` flags decide. A selector that writes anything other than those flags is an error, and so is a stored selector with a value.
 - Only the base URL takes its schema default. A base URL is required, as there is no `WithAllowedHosts`.
 - CA and client certificates are applied by the SDK, so they must be stored under its keys. `Spec.TLS` only carries `InsecureSkipVerify`.
-- A connection setting is a field with an `auth.`, `tls.`, `transport.`, `endpoint.` or `http.` role, any field in `secureJsonData`, or a key the SDK acts on. There is no `WithHandledFields`.
+- A connection setting is a field with an `auth.`, `tls.`, `transport.`, `endpoint.` or `http.` role, any field in `secureJsonData`, the root URL, or a key the SDK acts on. Indexed pairs are checked under their stored keys. There is no `WithHandledFields`.
 - No `forwardOAuth`, `apiKey`, OAuth2, SigV4, Azure or Google auth, and no forwarding of incoming headers.
 - No default response size limit of its own, no conformance suite and no feature flag.
 
