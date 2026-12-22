@@ -324,6 +324,21 @@ func TestResolveRefusesCustomAuthorizationWithBearerAuth(t *testing.T) {
 	}
 }
 
+// Headers that change routing or framing are refused with any auth method.
+func TestResolveRefusesReservedHeaders(t *testing.T) {
+	for _, name := range []string{
+		"Host", "host", "Content-Length", "Transfer-Encoding", "Trailer", "Connection",
+		"Keep-Alive", "Upgrade", "TE", "Proxy-Authorization", "Proxy-Connection",
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := instance("http://example.test", `{"httpHeaderName1": "`+name+`"}`,
+				map[string]string{"httpHeaderValue1": "fake-value"})
+			_, err := Resolve(schemaOf(t, ""), in)
+			assertConfigError(t, err, "jsonData.httpHeaderName1")
+		})
+	}
+}
+
 // A schema with one auth method and no selector, shaped like a token API.
 const tokenFields = `,{"id": "t", "key": "authToken", "valueType": "string", "target": "secureJsonData", "role": "auth.bearer.token"}`
 

@@ -14,6 +14,13 @@ import (
 
 const indexPlaceholder = "{index}"
 
+// Headers that change where or how a request is carried, rather than describing
+// it, so a custom header cannot set them. The names are in canonical form.
+var reservedHeaders = []string{
+	"Connection", "Content-Length", "Host", "Keep-Alive", "Proxy-Authorization",
+	"Proxy-Connection", "Te", "Trailer", "Transfer-Encoding", "Upgrade",
+}
+
 // The keys the SDK stores custom headers under, and the first index it reads.
 const (
 	sdkHeaderName       = "httpHeaderName" + indexPlaceholder
@@ -100,10 +107,22 @@ func (r *resolver) headerPairs(keyPattern, valuePattern string, start int, metho
 		if !httpguts.ValidHeaderFieldName(name) || value == "" || !httpguts.ValidHeaderFieldValue(value) {
 			return nil, configErrorf(path, "needs a valid header name and value")
 		}
-		if method != MethodNone && http.CanonicalHeaderKey(name) == "Authorization" {
-			return nil, configErrorf(path, "cannot set Authorization while %s auth is in use", method)
+		if err := checkHeaderName(path, name, method); err != nil {
+			return nil, err
 		}
 		headers = append(headers, Header{Name: name, Value: newSecret(value)})
 	}
 	return headers, nil
+}
+
+// checkHeaderName refuses a custom header that a client must not take from
+// settings. The error quotes the name only in a form listed here.
+func checkHeaderName(path, name string, method Method) error {
+	switch canonical := http.CanonicalHeaderKey(name); {
+	case slices.Contains(reservedHeaders, canonical):
+		return configErrorf(path, "the %s header cannot be set", canonical)
+	case method != MethodNone && canonical == "Authorization":
+		return configErrorf(path, "cannot set Authorization while %s auth is in use", method)
+	}
+	return nil
 }
