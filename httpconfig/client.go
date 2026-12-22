@@ -3,6 +3,7 @@ package httpconfig
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 
 	"github.com/grafana/dsconfig/dsconfig"
@@ -69,9 +70,7 @@ func apply(opts *httpclient.Options, spec Spec) {
 	for _, h := range spec.Headers {
 		custom.Add(h.Name, h.Value.Reveal())
 	}
-	for name, values := range custom {
-		opts.Header[name] = values
-	}
+	maps.Copy(opts.Header, custom)
 
 	timeouts := httpclient.DefaultTimeoutOptions
 	if opts.Timeouts != nil {
