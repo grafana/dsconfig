@@ -41,6 +41,8 @@ cd httpconfig
 GOWORK=off go run ./examples/quickstart
 ```
 
+`./examples/sentry` walks through the same flow with a Sentry-shaped schema.
+
 It covers the auth methods `none`, `basic` and `bearer`, the base URL, the request timeout, custom headers, TLS skip verify, the destination guard, and whatever the SDK options already carry (certificates, PDC, connection tuning).
 
 Where it is narrower than the design below:
