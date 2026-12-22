@@ -214,16 +214,57 @@ The contract is tested as settings JSON in, wire behaviour out, with no mocks of
 
 ## Rollout
 
-Each step is a separate, small PR.
+Each step is a separate, small PR. Adoption starts with five plugins (see below), behind one feature flag.
 
 1. New roles, `FieldOption.authMethod` and the schema lint.
-2. `Resolve` with expression evaluation and golden tests for Prometheus. No networking.
+2. `Resolve` with expression evaluation and golden tests for Zipkin. No networking.
 3. `NewClient` for `none`, `basic`, `forwardOAuth`, TLS, timeout and headers, with the conformance suite.
-4. Prometheus adopts behind a flag, then Tempo and Elasticsearch.
-5. `bearer`, `apiKey`, OAuth2, then Infinity.
-6. AWS, Azure and Google authenticators.
+4. The feature flag and its shared helper. Then Zipkin, Jaeger and Pyroscope adopt, one at a time.
+5. `bearer`, then Sentry adopts.
+6. `apiKey` and the AWS authenticator, then Elasticsearch adopts.
+7. OAuth2, the Azure and Google authenticators, then the deferred plugins.
 
 ClickHouse connects through `clickhouse-go`, so it is not in this plan.
+
+### Feature flag
+
+One OpenFeature flag covers every plugin. There are no per-plugin flags, which would add one to maintain for each adopter.
+
+- **Name** (proposed): `datasources.http-client-from-schema`. Data source flags are usually named `<plugin-id>.<flag-name>`, and no exception for a shared flag was found, so the name has to be agreed with the owner of that convention.
+- **Declaration.** Boolean, off by default, declared before any code reads it. The backend reads it through `config.GrafanaConfigFromContext(ctx).OpenFeature()`, not the legacy `FeatureToggles()`, using one shared helper.
+- **Per-plugin control.** The helper adds a `pluginId` attribute to the evaluation context, from `backend.PluginConfigFromContext(ctx).PluginID`, and the flag targets a list of IDs. Removing an ID switches that plugin back. No such attribute is sent today and this is untested end to end, so prove it before the first adoption.
+- **Choosing the client.** The instance builds both clients and a `RoundTripper` picks one per request. A choice made at construction would not change cached instances.
+- **Failure.** If the schema does not resolve, requests use the old client and the fallback is counted. If the flag cannot be evaluated, it is false.
+- **Timing.** A flag change is not instant: allow about a minute, longer if the flag service has errors. New plugin code reaches users only when the plugin is released.
+
+For each plugin:
+
+- Before enabling, golden tests show the old and new clients send the same requests.
+- Ramp from development to staging, canary and production.
+- Watch, labelled old or new: error rate, 401 and 403 responses, latency, health check failures, fallback count and flag evaluation errors.
+
+### Initial candidates
+
+Ordered by code complexity, simplest first. No usage data was checked. Each plugin also has to embed its schema, and map its selector options with `authMethod` if it has a selector.
+
+| Plugin | Why | Gaps to close first |
+| --- | --- | --- |
+| 1. [Zipkin](https://github.com/grafana/grafana-zipkin-datasource/blob/82075f2c69a5967a40706086f18c1851259506f5/pkg/zipkin/zipkin.go#L22-L31) | Simplest client. Its selector already has `auth.discriminator`. | Its `read` expression uses the dotted pack id `plugin_sdk_settings.basicAuth`, which step 2 does not cover: it is neither a path nor a valid identifier. Rewrite it with paths. |
+| 2. [Jaeger](https://github.com/grafana/grafana-jaeger-datasource/blob/960f40810f5f2ae45cabe299e58b2fdfad627bf4/pkg/jaeger/jaeger.go#L28-L37) | Same shape as Zipkin. | Its selector lacks the role. |
+| 3. [Pyroscope](https://github.com/grafana/grafana-pyroscope-datasource/blob/48592f2ab1a7e831bc8b82f3b668f13a08fe1e65/pkg/grafana-pyroscope-datasource/instance.go#L51-L62) | Sets `ForwardHTTPHeaders` and has `keepCookies`, so it tests identity header filtering. | Its selector lacks the role. |
+| 4. [Sentry](https://github.com/grafana/sentry-datasource/blob/6ae05f3a208d15c894fcf60125dd9255a6884b60/pkg/plugin/plugin.go#L50-L73) | First bearer token. | No selector and no `*.enabled` role, so nothing picks `bearer`. The URL is `jsonData.url` with a default. Its schema gives a `timeout` of 0 its own meaning, but `Spec.RequestTimeout` reads zero as the SDK default. The plugin's own wrapper sets `Authorization`, so it has to come off the new path. |
+| 5. [Elasticsearch](https://github.com/grafana/grafana-elasticsearch-datasource/blob/58a72d6fc572b2144974ec6b292772f440d362e3/pkg/elasticsearch/elasticsearch.go#L91-L112) | API key and SigV4 (service `es`). Already has an OpenFeature `featureflags` package. | Needs the `auth.apiKey.enabled` role, and `auth.discriminator` moved from `apiKeyAuth` to its selector. |
+
+Zipkin and Jaeger do not set `ForwardHTTPHeaders` today. If `forwardOAuth` starts forwarding the user's token for them, the golden tests list it as an intended difference.
+
+Deferred:
+
+- **Prometheus**: `promlib` is a shared module that other Prometheus data sources import.
+- **Tempo**: the same options also build a gRPC client.
+- **Infinity**: own transport and auth chain.
+- **Graphite**: still part of Grafana itself.
+
+The five candidates do not exercise OAuth2, Azure or Google auth.
 
 ## Alternatives considered
 
