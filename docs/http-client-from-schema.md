@@ -168,7 +168,7 @@ PDC needs no role yet. The SDK reads `jsonData.enableSecureSocksProxy`, and the 
 | Auth | Exactly one method per instance. v1 covers `none`, `basic`, `forwardOAuth`. `bearer`, `apiKey` and OAuth2 follow. |
 | Unapplied settings | `Resolve` returns a configuration error for any connection field that has a value and that it cannot apply, unless the plugin lists it as handled with `WithHandledFields`. Nothing is dropped silently. Settings the builder takes from the SDK options (PDC, dial, keep-alive and pool tuning) count as applied. Step 1 has to settle how a schema marks a field as a connection setting. |
 | TLS | Client certificate and CA apply only when their flag is on. PEM that does not parse is an error. Verification is skipped only when `transport.tlsSkipVerify` is true. |
-| Proxy / PDC | The transport is always built by the SDK with `ProxyOptions`. Authenticators that fetch tokens must use the same proxy path. |
+| Proxy / PDC | The transport is always built by the SDK with `ProxyOptions`. Authenticators that fetch tokens must use the same proxy path. If the settings ask for PDC and the proxy is not available, building the client returns a configuration error. |
 | Timeouts | `transport.timeoutSeconds` sets the request timeout. Dial, keep-alive and pool tuning keep SDK values. A wrong JSON type is an error. |
 | Retries | None. The SDK has no retry middleware. A later opt-in could retry idempotent requests and honour `Retry-After`. |
 | Custom headers | From `http.header` roles through the field's `storage` mapping. As with the SDK default order, a custom header overrides the auth method's header. With `forwardOAuth`, a custom header that is an identity header (`Authorization`, `X-Id-Token`, `X-Grafana-Id`) is a configuration error. |
@@ -211,7 +211,7 @@ A method with no registered authenticator is a configuration error, never an una
 The contract is tested as settings JSON in, wire behaviour out, with no mocks of the transport.
 
 - Fake servers: HTTP, TLS, mTLS, SOCKS5 (PDC path), a redirector to a second host, and a blackhole for timeouts.
-- Table of cases shared by all plugins: each method, each TLS mode, headers, timeout, missing user, redirect, bad PEM.
+- Table of cases shared by all plugins: each method, each TLS mode, headers, timeout, missing user, redirect, bad PEM, PDC requested with no proxy available.
 - **Golden legacy settings per plugin**: real shapes of stored settings, including old ones with absent or conflicting flags. The current client and the new one must send the same requests. Every intended difference is listed.
 - Header forwarding reuses the SDK's `backend/headertest` suite.
 - Schema lint: every connection field has a role or is listed as handled by the plugin, at most one method selector, every `read` expression compiles.
