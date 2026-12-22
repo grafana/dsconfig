@@ -114,9 +114,12 @@ func WithMiddlewares(m ...httpclient.Middleware) Option
 
 // WithHandledFields lists connection fields the plugin applies itself.
 func WithHandledFields(ids ...string) Option
+
+// WithoutResponseLimit removes the default response size limit.
+func WithoutResponseLimit() Option
 ```
 
-`Options` starts from `in.HTTPClientOptions(ctx)`, so metric labels, proxy options and TLS version toggles stay as they are. It then **replaces** basic auth, TLS material, SigV4, headers and the request timeout with what `Spec` says. There is no silent fallback to the fixed key names for those. It calls `Provider.New`, not `httpclient.New`, so the SDK's default middlewares remain.
+`Options` checks the JSON types of the settings, then starts from `in.HTTPClientOptions(ctx)`, so metric labels, proxy options and TLS version toggles stay as they are. It then **replaces** basic auth, TLS material, SigV4, headers and the request timeout with what `Spec` says. There is no silent fallback to the fixed key names for those. It calls `Provider.New`, not `httpclient.New`, so the SDK's default middlewares remain.
 
 ### Choosing the auth method
 
@@ -169,7 +172,8 @@ PDC needs no role yet. The SDK reads `jsonData.enableSecureSocksProxy`, and the 
 | Unapplied settings | `Resolve` returns a configuration error for any connection field that has a value and that it cannot apply, unless the plugin lists it as handled with `WithHandledFields`. Nothing is dropped silently. Settings the builder takes from the SDK options (PDC, dial, keep-alive and pool tuning) count as applied. Step 1 has to settle how a schema marks a field as a connection setting. |
 | TLS | Client certificate and CA apply only when their flag is on. PEM that does not parse is an error. Verification is skipped only when `transport.tlsSkipVerify` is true. |
 | Proxy / PDC | The transport is always built by the SDK with `ProxyOptions`. Authenticators that fetch tokens must use the same proxy path. If the settings ask for PDC and the proxy is not available, building the client returns a configuration error. |
-| Timeouts | `transport.timeoutSeconds` sets the request timeout. Dial, keep-alive and pool tuning keep SDK values. A wrong JSON type is an error. |
+| Timeouts | `transport.timeoutSeconds` sets the request timeout. Dial, keep-alive and pool tuning keep SDK values. JSON types are validated before the SDK is called: a number may be given as a number or a numeric string, which the builder converts, and anything else is a configuration error. The builder never emits a zero timeout: a missing or zero value gets the default. |
+| Response size | Responses have a default size limit, set in step 3. Removing it takes `WithoutResponseLimit`. |
 | Retries | None. The SDK has no retry middleware. A later opt-in could retry idempotent requests and honour `Retry-After`. |
 | Custom headers | From `http.header` roles through the field's `storage` mapping. As with the SDK default order, a custom header overrides the auth method's header. With `forwardOAuth`, a custom header that is an identity header (`Authorization`, `X-Id-Token`, `X-Grafana-Id`) is a configuration error. |
 | User identity | See below. |
@@ -256,7 +260,7 @@ Ordered by code complexity, simplest first. No usage data was checked. Each plug
 | 1. [Zipkin](https://github.com/grafana/grafana-zipkin-datasource/blob/82075f2c69a5967a40706086f18c1851259506f5/pkg/zipkin/zipkin.go#L22-L31) | Simplest client. Its selector already has `auth.discriminator`. | Its `read` expression uses the dotted pack id `plugin_sdk_settings.basicAuth`, which step 2 does not cover: it is neither a path nor a valid identifier. Rewrite it with paths. |
 | 2. [Jaeger](https://github.com/grafana/grafana-jaeger-datasource/blob/960f40810f5f2ae45cabe299e58b2fdfad627bf4/pkg/jaeger/jaeger.go#L28-L37) | Same shape as Zipkin. | Its selector lacks the role. |
 | 3. [Pyroscope](https://github.com/grafana/grafana-pyroscope-datasource/blob/48592f2ab1a7e831bc8b82f3b668f13a08fe1e65/pkg/grafana-pyroscope-datasource/instance.go#L51-L62) | Sets `ForwardHTTPHeaders` and has `keepCookies`, so it tests identity header filtering. | Its selector lacks the role. |
-| 4. [Sentry](https://github.com/grafana/sentry-datasource/blob/6ae05f3a208d15c894fcf60125dd9255a6884b60/pkg/plugin/plugin.go#L50-L73) | First bearer token. | No selector and no `*.enabled` role, so nothing picks `bearer`. The URL is `jsonData.url` with a default. Its schema gives a `timeout` of 0 its own meaning, but `Spec.RequestTimeout` reads zero as the SDK default. The plugin's own wrapper sets `Authorization`, so it has to come off the new path. |
+| 4. [Sentry](https://github.com/grafana/sentry-datasource/blob/6ae05f3a208d15c894fcf60125dd9255a6884b60/pkg/plugin/plugin.go#L50-L73) | First bearer token. | No selector and no `*.enabled` role, so nothing picks `bearer`. The URL is `jsonData.url` with a default. Its schema gives a `timeout` of 0 its own meaning, but the builder never emits a zero timeout, so list this as an intended difference. The plugin's own wrapper sets `Authorization`, so it has to come off the new path. |
 | 5. [Elasticsearch](https://github.com/grafana/grafana-elasticsearch-datasource/blob/58a72d6fc572b2144974ec6b292772f440d362e3/pkg/elasticsearch/elasticsearch.go#L91-L112) | API key and SigV4 (service `es`). Already has an OpenFeature `featureflags` package. | Needs the `auth.apiKey.enabled` role, and `auth.discriminator` moved from `apiKeyAuth` to its selector. |
 
 Zipkin and Jaeger do not set `ForwardHTTPHeaders` today. If `forwardOAuth` starts forwarding the user's token for them, the golden tests list it as an intended difference.
