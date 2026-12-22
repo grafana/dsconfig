@@ -1,0 +1,249 @@
+# Design: build an HTTP client from instance settings and a dsconfig schema
+
+Status: draft for review. No code yet.
+
+## Summary
+
+A small Go package that takes a data source instance's settings and its dsconfig schema and returns a `*http.Client`. It reads fields by **role**, not by storage key, so two plugins that name the same setting differently behave the same way.
+
+It is a library that a plugin can adopt on its own, one plugin at a time, to normalise how it connects. It builds on `grafana-plugin-sdk-go/backend/httpclient` and does not replace it.
+
+```go
+//go:embed dsconfig.json
+var schemaJSON []byte
+
+schema, err := dsconfig.ParseAndResolveSchemaJSON(schemaJSON) // needs the dsconfig/packs import
+client, err := httpconfig.NewClient(ctx, schema, instanceSettings)
+```
+
+## Goals and non-goals
+
+Goals:
+
+- The same settings produce the same wire behaviour in every plugin that adopts it.
+- No data migration. No stored key is renamed or rewritten.
+- Adoption is per plugin, and checked against that plugin's current behaviour before it switches.
+
+Non-goals:
+
+- SQL data sources.
+- Replacing the SDK client, its middleware chain, or the cloud SDKs.
+- Defining how settings are edited or saved.
+
+## Where we are today
+
+**The SDK reads fixed key names.** [`DataSourceInstanceSettings.HTTPClientOptions`](https://github.com/grafana/grafana-plugin-sdk-go/blob/main/backend/common.go) turns `basicAuth`, `timeout`, `tlsAuth`, `tlsAuthWithCACert`, `httpHeaderName1` and similar keys into `httpclient.Options`, and adds secure socks proxy (PDC) options. A setting stored under another name is the plugin's job.
+
+**Plugins fill the gap differently.**
+
+| Plugin | How it builds the client (`pkg/`) |
+| --- | --- |
+| Prometheus | SDK options, sets `ForwardHTTPHeaders` (`promlib/client/transport.go`) |
+| Tempo | SDK options, sets `ForwardHTTPHeaders` (`tempo/tempo.go`) |
+| Elasticsearch | SDK options, adds SigV4 middleware and the API key header itself (`elasticsearch/elasticsearch.go`) |
+| Infinity | Own `http.Transport` and auth chain, own keys such as `auth_method` and `timeoutInSeconds` (`httpclient/httpclient.go`, `models/settings.go`) |
+
+**Roles are only partly filled in.** Storage fields with a role, out of connection fields, in the `pkg/schema/dsconfig.json` of eight plugins:
+
+| Category | All 8 | The 5 with an HTTP protocol |
+| --- | --- | --- |
+| Auth | 43 / 79 | 34 / 59 |
+| TLS | 34 / 54 | 24 / 34 |
+| Endpoint | 9 / 13 | 6 / 10 |
+| Timeout | 5 / 14 | 4 / 7 |
+| Proxy / PDC | 0 / 17 | 0 / 8 |
+| **Total** | **91 / 177** | **68 / 118** |
+
+The eight are PostgreSQL, MySQL, MSSQL, ClickHouse, Infinity, Prometheus, Elasticsearch and Tempo. The last five form the HTTP column. Method: merge `baseFields` packs as `resolve.go` does, skip virtual fields and array item fields, and put each field in a category by its storage key with a hand-written key list. Headers, query parameters and everything else are not counted. The categories are a judgement call, so read the numbers as approximate.
+
+**One role, several meanings.** A generic builder cannot act on these safely:
+
+| Role | Meanings in use |
+| --- | --- |
+| `endpoint.baseUrl` | full URL (`plugin_sdk_settings`), "host and port" (`sqleng_settings`) |
+| `transport.timeoutSeconds` | request timeout (`plugin_sdk_settings`, Prometheus), connect timeout (`sqleng_settings.connectionTimeout`) |
+| `tls.caCert` | PEM content (packs), path to a file (MSSQL `sslRootCertFile`) |
+| `auth.discriminator` | the method selector (Infinity `auth_method`), one boolean flag (Elasticsearch `apiKeyAuth`) |
+
+**Schemas are not available at run time yet.** In all eight plugins `dsconfig.json` is embedded only by `dsconfig_test.go`. An adopting plugin has to embed it in the binary and depend on `dsconfig` directly.
+
+## Design
+
+```mermaid
+flowchart LR
+  A[dsconfig schema] --> C[Resolve]
+  B[instance settings:<br/>root, jsonData,<br/>secureJsonData] --> C
+  C --> D[Spec:<br/>typed, explicit units]
+  D --> E[SDK httpclient.Options]
+  F[Authenticators:<br/>AWS, Azure, Google] --> E
+  E --> G[SDK Provider.New]
+  G --> H["*http.Client"]
+```
+
+`Resolve` is pure: no network, no environment, no clock. Everything about "which key means what" is in that step.
+
+### API sketch
+
+Package `github.com/grafana/dsconfig/dsconfig/httpconfig`. The `dsconfig` module already depends on the plugin SDK. The package imports no cloud SDK.
+
+```go
+type Method string // "none", "basic", "forwardOAuth", "bearer", "apiKey", "oauth2ClientCredentials", ...
+
+type Secret struct{ v string } // prints and marshals as "[redacted]"; Reveal() returns v
+
+type Spec struct {
+    BaseURL        *url.URL
+    Auth           Auth          // Method plus its typed credentials
+    TLS            TLS           // PEM bytes, server name, InsecureSkipVerify
+    RequestTimeout time.Duration // zero means the SDK default
+    Headers        []Header      // name and Secret value
+}
+
+func Resolve(s *dsconfig.Schema, in backend.DataSourceInstanceSettings) (Spec, error)
+
+// Options is for plugins that add their own middleware before building.
+func Options(ctx context.Context, s *dsconfig.Schema, in backend.DataSourceInstanceSettings, o ...Option) (httpclient.Options, error)
+
+func NewClient(ctx context.Context, s *dsconfig.Schema, in backend.DataSourceInstanceSettings, o ...Option) (*http.Client, error)
+
+// Authenticator adds a method the package does not implement itself.
+type Authenticator func(ctx context.Context, spec Spec, opts *httpclient.Options) error
+
+func WithAuthenticator(m Method, a Authenticator) Option
+func WithMiddlewares(m ...httpclient.Middleware) Option
+```
+
+`Options` starts from `in.HTTPClientOptions(ctx)`, so metric labels, proxy options and TLS version toggles stay as they are. It then **replaces** basic auth, TLS material, SigV4, headers and the request timeout with what `Spec` says. There is no silent fallback to the fixed key names for those. It calls `Provider.New`, not `httpclient.New`, so the SDK's default middlewares remain.
+
+### Choosing the auth method
+
+Prometheus and Elasticsearch already describe this: a virtual `authMethod` field whose `storage.computed.read` turns booleans into one value, and `effects` that write them back.
+
+```text
+root_basicAuth == true ? 'BasicAuth' : (jsonData_oauthPassThru == true ? 'OAuthForward' : 'NoAuth')
+```
+
+Four gaps stop a library from using it:
+
+1. **No role.** Those virtual selectors do not carry `auth.discriminator`.
+2. **No shared values.** Basic auth is `BasicAuth` in Prometheus and `basicAuth` in Infinity. No auth is `NoAuth` or `none`.
+3. **No evaluator.** `schema.md` says expressions are stored, not evaluated, and the repo has no Go evaluator.
+4. **Two reference styles.** Prometheus refers to field ids (`root_basicAuth`). Elasticsearch refers to paths (`root.basicAuth`).
+
+Proposal:
+
+- Add `authMethod` to `FieldOption`, mapping a plugin's stored value to the shared one. Stored values do not change. The one selector whose options carry it is the method selector, so provider-level selectors (AWS or Azure credential type) do not clash. `schema.json` is regenerated.
+
+  ```json
+  { "label": "Forward OAuth Identity", "value": "OAuthForward", "authMethod": "forwardOAuth" }
+  ```
+
+- Evaluate `read` with `cel-go` in a restricted environment: only declared non-secret fields are bound, absent values bind to the default or zero value, and `secureJsonData` is never bound. Paths are the canonical style. Ids stay accepted where they are valid identifiers.
+- A stored selector (Infinity) is read directly. When legacy settings have no value, the fallback has to be in the schema as a `read` expression. Today Infinity derives it in Go, and forward OAuth wins over basic auth there. With the SDK client, basic auth wins when both are on. The schema has to state each plugin's order.
+- A schema with no selector uses the `*.enabled` roles. Two of them true is a configuration error.
+
+### Roles to add
+
+All additive. Because the vocabulary is closed, a plugin needs the new `dsconfig` version before it uses them.
+
+| Role | For |
+| --- | --- |
+| `tls.clientAuth.enabled`, `tls.caCert.enabled` | `tlsAuth`, `tlsAuthWithCACert` |
+| `tls.caCertPath` | file path, separate from PEM content |
+| `endpoint.hostPort` | host and port without a scheme |
+| `transport.connectTimeoutSeconds` | connect timeout, separate from request timeout |
+| `auth.apiKey.enabled` | boolean flags such as `apiKeyAuth` |
+| `auth.forwardOAuthToken.allowFallback` | use the configured basic credentials when a request has no user |
+
+PDC needs no role yet. The SDK reads `jsonData.enableSecureSocksProxy`, and the builder keeps that.
+
+### Behaviour contract
+
+| Area | Behaviour |
+| --- | --- |
+| Endpoint | Absolute `http` or `https` URL. Anything else is a configuration error. |
+| Auth | Exactly one method per instance. v1 covers `none`, `basic`, `forwardOAuth`. `bearer`, `apiKey` and OAuth2 follow. |
+| TLS | Client certificate and CA apply only when their flag is on. PEM that does not parse is an error. Verification is skipped only when `transport.tlsSkipVerify` is true. |
+| Proxy / PDC | The transport is always built by the SDK with `ProxyOptions`. Authenticators that fetch tokens must use the same proxy path. |
+| Timeouts | `transport.timeoutSeconds` sets the request timeout. Dial, keep-alive and pool tuning keep SDK values. A wrong JSON type is an error. |
+| Retries | None. The SDK has no retry middleware. A later opt-in could retry idempotent requests and honour `Retry-After`. |
+| Custom headers | From `http.header` roles through the field's `storage` mapping. As with the SDK default order, a custom header overrides the auth method's header. |
+| User identity | See below. |
+| Errors | Typed: configuration (names the field, never the value), missing user identity, destination not allowed. Transport errors keep the SDK's error source. |
+| Health check | Building the client does no I/O. `CheckHealth` uses the same client as queries. Message and code taxonomy are left to the health-check error RFC ([#110](https://github.com/grafana/dsconfig/issues/110)). |
+
+### Forwarded user identity
+
+With `ForwardHTTPHeaders` set, the SDK forwards every HTTP header attached to the incoming plugin request. The builder should forward identity headers (`Authorization`, `X-Id-Token`, `X-Grafana-Id`) **only** when the method is `forwardOAuth`, and leave other forwarded headers as the plugin has them today. This needs either an SDK option or two small middlewares around `ContextualMiddleware`. Cookie forwarding follows the plugin's current cookie settings.
+
+- Identity is applied per request from the request context and never stored on the client. Users share pooled connections, which is safe only because identity travels in each request.
+- Any token the builder or an authenticator caches is keyed by at least data source UID, settings version, user and scopes.
+- Auth schemes that bind identity to a connection are not supported for user identity.
+- Some requests have no user, for example those from alerting. With `forwardOAuth` they fail before being sent, with the typed error. The exception is an instance that turns on a field with `auth.forwardOAuthToken.allowFallback`: those requests use the configured basic credentials. ClickHouse has such a setting today (`oauthPassThruAllowFallback`).
+
+### Cloud SDK middleware
+
+Cloud methods plug in as authenticators that live with the plugin or in a small adapter package.
+
+| Method | Authenticator does |
+| --- | --- |
+| AWS | fills `opts.SigV4`, sets the service name, appends `awsauth.NewSigV4Middleware()` from `grafana-aws-sdk` |
+| Azure | parses credentials, calls `azhttpclient.AddAzureAuthentication` with scopes and allowed endpoints from `grafana-azure-sdk-go` |
+| Google | appends `tokenprovider.AuthMiddleware(provider)` from `grafana-google-sdk-go` |
+
+A method with no registered authenticator is a configuration error, never an unauthenticated client.
+
+## Security
+
+- **Secrets** are held as `Secret`. They are never logged, put in errors, bound to expressions or used as metric labels.
+- **Destination binding.** Credentials and secret headers are sent only to the scheme, host and port of the configured endpoint (and, for token exchange, the configured token URL). The check is a middleware that runs on every round trip, so it covers redirects and clients built from `Options`.
+- **Redirects** to another destination are refused. Same-destination redirects are followed, with Go's limit of 10.
+- **Changed endpoint.** The library sees only current settings. It cannot tell which host a stored secret was saved for. Binding a secret to that host needs a check where settings are saved (open question).
+- **Host restrictions.** The default allow list is the endpoint itself. A wider list has to be explicit. The library does not block private address ranges, because data sources commonly live on private networks.
+- **TLS skip verify** is explicit in `Spec` and visible to callers.
+
+## Conformance tests
+
+The contract is tested as settings JSON in, wire behaviour out, with no mocks of the transport.
+
+- Fake servers: HTTP, TLS, mTLS, SOCKS5 (PDC path), a redirector to a second host, and a blackhole for timeouts.
+- Table of cases shared by all plugins: each method, each TLS mode, headers, timeout, missing user, redirect, bad PEM.
+- **Golden legacy settings per plugin**: real shapes of stored settings, including old ones with absent or conflicting flags. The current client and the new one must send the same requests. Every intended difference is listed.
+- Header forwarding reuses the SDK's `backend/headertest` suite.
+- Schema lint: every connection field has a role or is listed as handled by the plugin, at most one method selector, every `read` expression compiles.
+
+## Rollout
+
+Each step is a separate, small PR.
+
+1. New roles, `FieldOption.authMethod` and the schema lint.
+2. `Resolve` with expression evaluation and golden tests for Prometheus. No networking.
+3. `NewClient` for `none`, `basic`, `forwardOAuth`, TLS, timeout and headers, with the conformance suite.
+4. Prometheus adopts behind a flag, then Tempo and Elasticsearch.
+5. `bearer`, `apiKey`, OAuth2, then Infinity.
+6. AWS, Azure and Google authenticators.
+
+ClickHouse connects through `clickhouse-go`, so it is not in this plan.
+
+## Alternatives considered
+
+| Alternative | Why not (for now) |
+| --- | --- |
+| Shared library without the schema: the plugin fills a struct | Simpler, no evaluator. Each plugin still maps its own keys, which is where behaviour diverges. |
+| Add more key names to the SDK's `HTTPClientOptions` | Grows a list per plugin and keeps meaning implicit. |
+| Generate Go resolvers from the schema at build time | No CEL at run time, but adds a generator and generated code in each plugin. Worth revisiting. |
+| Pick the method by inverting `effects` | No evaluator needed, but stored combinations that no option writes would match nothing. |
+| Rename stored keys to one convention | Needs data migration and breaks provisioning files. |
+
+## Open questions
+
+1. **Run-time CEL or generated code** for `read` expressions? `cel-go` becomes a dependency of every adopter.
+2. **Strict or compatible?** Conflicting flags and a missing user are errors here. The alternative is to copy each plugin's current behaviour and tighten later.
+3. **Where is a secret bound to its host**, given the library cannot do it alone?
+4. Should identity header filtering be an SDK change rather than middleware here?
+
+## Related
+
+- [`dsconfig/schema.md`](../dsconfig/schema.md): roles, `effects`, expression fields.
+- [#86](https://github.com/grafana/dsconfig/pull/86) (closed, not merged): an earlier RFC that named HTTP client derivation as follow-up work.
+- [#110](https://github.com/grafana/dsconfig/issues/110): normalised health-check errors.
