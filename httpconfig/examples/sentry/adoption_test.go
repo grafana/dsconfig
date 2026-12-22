@@ -57,11 +57,12 @@ func TestZeroTimeoutGetsTheDefault(t *testing.T) {
 	}
 }
 
-// The schema declares neither custom headers nor a root URL, so configuring one
-// is an error rather than a setting that is silently dropped.
-func TestUndeclaredSettingsAreRefused(t *testing.T) {
-	header := instance(`{"httpHeaderName1": "X-Api-Key"}`)
-	header.DecryptedSecureJSONData["httpHeaderValue1"] = "fake-key"
+// A root URL, which the schema does not declare, is an error rather than a
+// setting that is silently dropped. So is a custom Authorization header, which
+// would replace the token.
+func TestSettingsThatAreRefused(t *testing.T) {
+	authorization := instance(`{"httpHeaderName1": "Authorization"}`)
+	authorization.DecryptedSecureJSONData["httpHeaderValue1"] = "fake-custom"
 	rootURL := instance(`{}`)
 	rootURL.URL = "http://self.hosted.test"
 
@@ -69,8 +70,8 @@ func TestUndeclaredSettingsAreRefused(t *testing.T) {
 		in    backend.DataSourceInstanceSettings
 		field string
 	}{
-		"custom header": {header, "jsonData.httpHeaderName1"},
-		"root URL":      {rootURL, "root.url"},
+		"custom Authorization header": {authorization, "jsonData.httpHeaderName1"},
+		"root URL":                    {rootURL, "root.url"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -80,6 +81,35 @@ func TestUndeclaredSettingsAreRefused(t *testing.T) {
 				t.Errorf("error = %v, want *ConfigError for %s", err, tt.field)
 			}
 		})
+	}
+}
+
+// Custom headers are sent although the schema does not declare them, next to the
+// one Authorization header for the token.
+func TestCustomHeadersAreSent(t *testing.T) {
+	var got http.Header
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+	}))
+	t.Cleanup(server.Close)
+
+	in := instance(`{"url": "` + server.URL + `", "httpHeaderName1": "X-Api-Key", "httpHeaderName2": "X-Tenant"}`)
+	in.DecryptedSecureJSONData["httpHeaderValue1"] = "fake-key"
+	in.DecryptedSecureJSONData["httpHeaderValue2"] = "fake-tenant"
+	res, err := newClient(t, in).Get(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+
+	for name, want := range map[string]string{
+		"X-Api-Key":     "fake-key",
+		"X-Tenant":      "fake-tenant",
+		"Authorization": "Bearer fake-token",
+	} {
+		if values := got.Values(name); len(values) != 1 || values[0] != want {
+			t.Errorf("%s = %q, want one %q", name, values, want)
+		}
 	}
 }
 
