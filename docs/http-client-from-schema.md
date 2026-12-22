@@ -226,12 +226,12 @@ The contract is tested as settings JSON in, wire behaviour out, with no mocks of
 
 ## Rollout
 
-Each step is a separate, small PR. Adoption starts with five plugins (see below), behind one feature flag.
+Each step is a separate, small PR. Adoption starts with the candidate plugins below, behind one feature flag.
 
 1. New roles, `FieldOption.authMethod` and the schema lint.
 2. `Resolve` with expression evaluation and golden tests for Zipkin. No networking.
 3. `NewClient` for `none`, `basic`, `forwardOAuth`, TLS, timeout and headers, with the conformance suite.
-4. The feature flag and its shared helper. Then Zipkin, Jaeger and Pyroscope adopt, one at a time.
+4. The feature flag and its shared helper. Then Zipkin and Jaeger adopt, one at a time.
 5. `bearer`, then Sentry adopts.
 6. `apiKey` and the AWS authenticator, then Elasticsearch adopts.
 7. OAuth2, the Azure and Google authenticators, then the deferred plugins.
@@ -263,9 +263,8 @@ Ordered by code complexity, simplest first. No usage data was checked. Each plug
 | --- | --- | --- |
 | 1. [Zipkin](https://github.com/grafana/grafana-zipkin-datasource/blob/82075f2c69a5967a40706086f18c1851259506f5/pkg/zipkin/zipkin.go#L22-L31) | Simplest client. Its selector already has `auth.discriminator`. | Its `read` expression uses the dotted pack id `plugin_sdk_settings.basicAuth`, which step 2 does not cover: it is neither a path nor a valid identifier. Rewrite it with paths. |
 | 2. [Jaeger](https://github.com/grafana/grafana-jaeger-datasource/blob/960f40810f5f2ae45cabe299e58b2fdfad627bf4/pkg/jaeger/jaeger.go#L28-L37) | Same shape as Zipkin. | Its selector lacks the role. |
-| 3. [Pyroscope](https://github.com/grafana/grafana-pyroscope-datasource/blob/48592f2ab1a7e831bc8b82f3b668f13a08fe1e65/pkg/grafana-pyroscope-datasource/instance.go#L51-L62) | Sets `ForwardHTTPHeaders` and has `keepCookies`, so it tests identity header filtering. | Its selector lacks the role. |
-| 4. [Sentry](https://github.com/grafana/sentry-datasource/blob/6ae05f3a208d15c894fcf60125dd9255a6884b60/pkg/plugin/plugin.go#L50-L73) | First bearer token. | No selector and no `*.enabled` role, so nothing picks `bearer`. The URL is `jsonData.url` with a default. Its schema gives a `timeout` of 0 its own meaning, but the builder never emits a zero timeout, so list this as an intended difference. The plugin's own wrapper sets `Authorization`, so it has to come off the new path. |
-| 5. [Elasticsearch](https://github.com/grafana/grafana-elasticsearch-datasource/blob/58a72d6fc572b2144974ec6b292772f440d362e3/pkg/elasticsearch/elasticsearch.go#L91-L112) | API key and SigV4 (service `es`). Already has an OpenFeature `featureflags` package. | Needs the `auth.apiKey.enabled` role, and `auth.discriminator` moved from `apiKeyAuth` to its selector. |
+| 3. [Sentry](https://github.com/grafana/sentry-datasource/blob/6ae05f3a208d15c894fcf60125dd9255a6884b60/pkg/plugin/plugin.go#L50-L73) | First bearer token. | No selector and no `*.enabled` role, so nothing picks `bearer`. The URL is `jsonData.url` with a default. Its schema gives a `timeout` of 0 its own meaning, but the builder never emits a zero timeout, so list this as an intended difference. The plugin's own wrapper sets `Authorization`, so it has to come off the new path. |
+| 4. [Elasticsearch](https://github.com/grafana/grafana-elasticsearch-datasource/blob/58a72d6fc572b2144974ec6b292772f440d362e3/pkg/elasticsearch/elasticsearch.go#L91-L112) | API key and SigV4 (service `es`). Already has an OpenFeature `featureflags` package. | Needs the `auth.apiKey.enabled` role, and `auth.discriminator` moved from `apiKeyAuth` to its selector. |
 
 Zipkin and Jaeger do not set `ForwardHTTPHeaders` today. If `forwardOAuth` starts forwarding the user's token for them, the golden tests list it as an intended difference.
 
@@ -275,8 +274,9 @@ Deferred:
 - **Tempo**: the same options also build a gRPC client.
 - **Infinity**: own transport and auth chain.
 - **Graphite**: still part of Grafana itself.
+- **Pyroscope**: high blast radius.
 
-The five candidates do not exercise OAuth2, Azure or Google auth.
+The candidates do not exercise OAuth2, Azure or Google auth.
 
 ## Alternatives considered
 
