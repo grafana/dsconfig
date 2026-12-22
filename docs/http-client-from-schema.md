@@ -200,7 +200,7 @@ A method with no registered authenticator is a configuration error, never an una
 ## Security
 
 - **Secrets** are held as `Secret`. They are never logged, put in errors, bound to expressions or used as metric labels.
-- **Destination binding.** Credentials and secret headers are sent only to the scheme, host and port of the configured endpoint (and, for token exchange, the configured token URL). The check is a middleware that runs on every round trip, so it covers redirects and clients built from `Options`.
+- **Destination binding.** Credentials and secret headers are sent only to the scheme, host and port of the configured endpoint (and, for token exchange, the configured token URL). The check is a middleware that runs on every round trip, so it covers redirects. The builder must install it with `opts.ConfigureMiddleware`, keeping any function already set, and leave `Options.Middlewares` nil, adding its own middlewares (including `WithMiddlewares`) the same way. The guard then stays in place when a plugin overwrites `Middlewares` or calls `httpclient.New` directly. A gRPC client, or a separate client for token exchange, must have the binding applied to it explicitly.
 - **Redirects** to another destination are refused. Same-destination redirects are followed, with Go's limit of 10.
 - **Changed endpoint.** The library sees only current settings. It cannot tell which host a stored secret was saved for. Binding a secret to that host needs a check where settings are saved (open question).
 - **Host restrictions.** The default allow list is the endpoint itself. A wider list has to be explicit. The library does not block private address ranges, because data sources commonly live on private networks.
