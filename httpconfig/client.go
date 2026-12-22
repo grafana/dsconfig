@@ -12,8 +12,8 @@ import (
 )
 
 // NewClient returns an HTTP client for the instance. It does no network I/O.
-// Requests to anywhere other than the configured endpoint fail with a
-// *DestinationError.
+// Requests to anywhere other than the configured endpoint, or with credentials
+// in the URL, fail with a *DestinationError.
 //
 // ctx must carry the plugin request's Grafana config, which holds the secure
 // socks proxy settings.

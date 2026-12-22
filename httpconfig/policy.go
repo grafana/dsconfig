@@ -14,12 +14,17 @@ import (
 type requestPolicy func(*http.Request) error
 
 // onlyDestination refuses every request whose scheme, host or port differs from
-// those of endpoint.
+// those of endpoint, and every URL that carries credentials, which would take
+// the place of the configured ones.
 func onlyDestination(endpoint *url.URL) requestPolicy {
 	allowed := destinationOf(endpoint)
 	return func(req *http.Request) error {
-		if got := destinationOf(req.URL); got != allowed {
+		got := destinationOf(req.URL)
+		switch {
+		case got != allowed:
 			return &DestinationError{Destination: got.String()}
+		case req.URL.User != nil:
+			return &DestinationError{Destination: got.String(), Reason: "the URL must not contain credentials"}
 		}
 		return nil
 	}

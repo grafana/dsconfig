@@ -344,3 +344,36 @@ func TestClientSecureSocksProxy(t *testing.T) {
 		t.Errorf("the server was reached without the proxy")
 	}
 }
+
+// Credentials in a URL would be sent in place of the configured ones, so such a
+// URL is refused even for the allowed destination.
+func TestClientRefusesURLsWithCredentials(t *testing.T) {
+	var redirectTo string
+	server := newRecorder(t, func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/old" {
+			http.Redirect(w, req, redirectTo, http.StatusFound)
+		}
+	})
+	withCredentials := strings.Replace(server.URL, "://", "://fake-user:fake-password@", 1)
+	redirectTo = withCredentials + "/new"
+	client := newClient(t, parseSchema(t, selectorSchemaJSON), instance(server.URL, `{}`, basicSecret, basicAuth))
+
+	for name, target := range map[string]string{
+		"request made directly": withCredentials,
+		"redirect":              server.URL + "/old",
+	} {
+		t.Run(name, func(t *testing.T) {
+			var refused *DestinationError
+			if err := get(client, target); !errors.As(err, &refused) {
+				t.Fatalf("error = %v, want *DestinationError", err)
+			}
+			if strings.Contains(refused.Error(), "fake-") {
+				t.Errorf("error quotes the credentials: %v", refused)
+			}
+		})
+	}
+	// Only the request that was redirected arrives.
+	if len(server.requests) != 1 || server.requests[0].URL.Path != "/old" {
+		t.Errorf("the server received %d requests, want the one to /old", len(server.requests))
+	}
+}

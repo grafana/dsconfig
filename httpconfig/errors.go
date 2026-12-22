@@ -13,15 +13,22 @@ func (e *ConfigError) Error() string {
 	return fmt.Sprintf("httpconfig: %s: %s", e.Field, e.Reason)
 }
 
-// DestinationError reports a request to anywhere other than the configured
-// endpoint. The request is not sent.
+// DestinationError reports a request the destination guard refused: one to
+// anywhere other than the configured endpoint, or one whose URL carries
+// credentials. The request is not sent.
 type DestinationError struct {
 	// Destination is the refused scheme, host and port.
 	Destination string
+	// Reason says why, where the destination alone does not.
+	Reason string
 }
 
 func (e *DestinationError) Error() string {
-	return "httpconfig: destination not allowed: " + e.Destination
+	msg := "httpconfig: destination not allowed: " + e.Destination
+	if e.Reason != "" {
+		msg += ": " + e.Reason
+	}
+	return msg
 }
 
 func configErrorf(field, format string, args ...any) error {
