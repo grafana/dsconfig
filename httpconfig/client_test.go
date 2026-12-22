@@ -78,9 +78,9 @@ func TestClientSendsConfiguredAuthAndHeaders(t *testing.T) {
 			want: map[string]string{"Authorization": "Basic ZmFrZS11c2VyOmZha2UtcGFzc3dvcmQ=", "X-Api-Key": "fake-key"},
 		},
 		{
-			name: "custom header overrides basic auth", schema: selector,
+			name: "custom Authorization header with no auth method", schema: selector,
 			in: func(u string) backend.DataSourceInstanceSettings {
-				return instance(u, authorization, map[string]string{"basicAuthPassword": "fake-password", "httpHeaderValue1": "fake-custom"}, basicAuth)
+				return instance(u, authorization, map[string]string{"httpHeaderValue1": "fake-custom"})
 			},
 			want: map[string]string{"Authorization": "fake-custom"},
 		},
@@ -253,7 +253,8 @@ func TestRestrictToKeepsExistingMiddlewareHook(t *testing.T) {
 	existing := func(_ httpclient.Options, m []httpclient.Middleware) []httpclient.Middleware {
 		return append(m, httpclient.CustomHeadersMiddleware())
 	}
-	got := restrictTo(&url.URL{Scheme: "http", Host: "example.test"}, existing)(httpclient.Options{}, nil)
+	policy := onlyDestination(&url.URL{Scheme: "http", Host: "example.test"})
+	got := restrictTo(policy, existing)(httpclient.Options{}, nil)
 	if len(got) != 2 || got[1].(httpclient.MiddlewareName).MiddlewareName() != guardName {
 		t.Errorf("middlewares = %v, want the existing one then the guard", got)
 	}
@@ -341,5 +342,67 @@ func TestClientSecureSocksProxy(t *testing.T) {
 	})
 	if len(server.requests) != 0 {
 		t.Errorf("the server was reached without the proxy")
+	}
+}
+
+// Credentials in a URL would be sent in place of the configured ones, so such a
+// URL is refused even for the allowed destination.
+func TestClientRefusesURLsWithCredentials(t *testing.T) {
+	var redirectTo string
+	server := newRecorder(t, func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/old" {
+			http.Redirect(w, req, redirectTo, http.StatusFound)
+		}
+	})
+	withCredentials := strings.Replace(server.URL, "://", "://fake-user:fake-password@", 1)
+	redirectTo = withCredentials + "/new"
+	client := newClient(t, parseSchema(t, selectorSchemaJSON), instance(server.URL, `{}`, basicSecret, basicAuth))
+
+	for name, target := range map[string]string{
+		"request made directly": withCredentials,
+		"redirect":              server.URL + "/old",
+	} {
+		t.Run(name, func(t *testing.T) {
+			var refused *DestinationError
+			if err := get(client, target); !errors.As(err, &refused) {
+				t.Fatalf("error = %v, want *DestinationError", err)
+			}
+			if strings.Contains(refused.Error(), "fake-") {
+				t.Errorf("error quotes the credentials: %v", refused)
+			}
+		})
+	}
+	// Only the request that was redirected arrives.
+	if len(server.requests) != 1 || server.requests[0].URL.Path != "/old" {
+		t.Errorf("the server received %d requests, want the one to /old", len(server.requests))
+	}
+}
+
+// Custom headers are sent even when the schema does not declare them, and only
+// to the configured server.
+func TestClientSendsCustomHeadersOnlyToTheEndpoint(t *testing.T) {
+	other := newRecorder(t, nil)
+	server := newRecorder(t, func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/away" {
+			http.Redirect(w, req, other.URL, http.StatusFound)
+		}
+	})
+	client := newClient(t, schemaOf(t, tokenFields), instance(server.URL, `{"httpHeaderName1": "X-Api-Key"}`,
+		map[string]string{"authToken": "fake-token", "httpHeaderValue1": "fake-key"}))
+
+	if err := get(client, server.URL); err != nil {
+		t.Fatal(err)
+	}
+	if got := server.requests[0].Header.Get("X-Api-Key"); got != "fake-key" {
+		t.Errorf("X-Api-Key = %q", got)
+	}
+	for _, target := range []string{server.URL + "/away", other.URL} {
+		var refused *DestinationError
+		if err := get(client, target); !errors.As(err, &refused) {
+			t.Errorf("%s: error = %v, want *DestinationError", target, err)
+		}
+	}
+	if len(other.requests) != 0 {
+		t.Errorf("the other server received %d requests", len(other.requests))
 	}
 }

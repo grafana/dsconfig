@@ -149,6 +149,16 @@ func TestResolveRefuses(t *testing.T) {
 		{"header without a name", instance(url, `{"httpHeaderName1": ""}`, map[string]string{"httpHeaderValue1": "fake-key"}), "jsonData.httpHeaderName1"},
 		{"invalid header value", instance(url, `{"httpHeaderName1": "X-Key"}`, map[string]string{"httpHeaderValue1": "fake\r\nkey"}), "jsonData.httpHeaderName1"},
 		{"header name that is not a string", instance(url, `{"httpHeaderName1": 1}`, nil), "jsonData.httpHeaderName1"},
+		{
+			"custom Authorization with basic auth",
+			instance(url, `{"httpHeaderName1": "Authorization"}`, map[string]string{"basicAuthPassword": "fake-password", "httpHeaderValue1": "fake-custom"}, basicAuth),
+			"jsonData.httpHeaderName1",
+		},
+		{
+			"custom Authorization in another case with basic auth",
+			instance(url, `{"httpHeaderName2": "aUTHORIZATION"}`, map[string]string{"basicAuthPassword": "fake-password", "httpHeaderValue2": "fake-custom"}, basicAuth),
+			"jsonData.httpHeaderName2",
+		},
 	}
 	schema := parseSchema(t, selectorSchemaJSON)
 	for _, tt := range tests {
@@ -236,8 +246,9 @@ func TestResolveRefusesBySchema(t *testing.T) {
 			jsonData: `{"headerName0": "X-Key"}`, secure: map[string]string{"headerValue0": "fake-key"}, field: "jsonData.headerName0",
 		},
 		{
-			name:     "header setting the schema does not declare",
-			jsonData: `{"httpHeaderName1": "X-Key"}`, field: "jsonData.httpHeaderName1",
+			name:     "header under an index the SDK does not read",
+			jsonData: `{"httpHeaderName0": "X-Key"}`, secure: map[string]string{"httpHeaderValue0": "fake-key"},
+			field: "jsonData.httpHeaderName0",
 		},
 		{
 			name:     "timeout the schema does not declare",
@@ -257,6 +268,74 @@ func TestResolveNeedsAResolvedSchema(t *testing.T) {
 	for _, schema := range []*dsconfig.Schema{nil, unresolved} {
 		_, err := Resolve(schema, instance("http://example.test", `{}`, nil))
 		assertConfigError(t, err, "schema")
+	}
+}
+
+func TestResolveCustomHeaders(t *testing.T) {
+	ownKeys := `,{"id": "h", "key": "headers", "valueType": "array", "target": "jsonData", "role": "http.header",
+		"item": {"valueType": "object"}, "storage": {"type": "indexedPair",
+		"key": {"target": "jsonData", "pattern": "headerName{index}"},
+		"value": {"target": "secureJsonData", "pattern": "headerValue{index}"}}}`
+	sdkSecret := `,{"id": "s", "key": "httpHeaderValue1", "valueType": "string", "target": "secureJsonData"}`
+	one := []Header{{Name: "X-One", Value: newSecret("one")}}
+	tests := []struct {
+		name, fields, jsonData string
+		secure                 map[string]string
+		want                   []Header
+	}{
+		{
+			name:     "the schema declares none",
+			jsonData: `{"httpHeaderName1": "X-One"}`, secure: map[string]string{"httpHeaderValue1": "one"},
+			want: one,
+		},
+		{
+			name: "the schema declares only the value's storage key", fields: sdkSecret,
+			jsonData: `{"httpHeaderName1": "X-One"}`, secure: map[string]string{"httpHeaderValue1": "one"},
+			want: one,
+		},
+		{
+			name: "declared under other keys, with SDK pairs as well", fields: ownKeys,
+			jsonData: `{"headerName0": "X-Own", "httpHeaderName1": "X-One"}`,
+			secure:   map[string]string{"headerValue0": "own", "httpHeaderValue1": "one"},
+			want:     append([]Header{{Name: "X-Own", Value: newSecret("own")}}, one...),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Resolve(schemaOf(t, tt.fields), instance("http://example.test", tt.jsonData, tt.secure))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got.Headers, tt.want) {
+				t.Errorf("Headers = %v, want %v", got.Headers, tt.want)
+			}
+		})
+	}
+}
+
+func TestResolveRefusesCustomAuthorizationWithBearerAuth(t *testing.T) {
+	for _, name := range []string{"Authorization", "authorization", "AUTHORIZATION"} {
+		t.Run(name, func(t *testing.T) {
+			in := instance("http://example.test", `{"httpHeaderName1": "`+name+`"}`,
+				map[string]string{"authToken": "fake-token", "httpHeaderValue1": "fake-custom"})
+			_, err := Resolve(schemaOf(t, tokenFields), in)
+			assertConfigError(t, err, "jsonData.httpHeaderName1")
+		})
+	}
+}
+
+// Headers that change routing or framing are refused with any auth method.
+func TestResolveRefusesReservedHeaders(t *testing.T) {
+	for _, name := range []string{
+		"Host", "host", "Content-Length", "Transfer-Encoding", "Trailer", "Connection",
+		"Keep-Alive", "Upgrade", "TE", "Proxy-Authorization", "Proxy-Connection",
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := instance("http://example.test", `{"httpHeaderName1": "`+name+`"}`,
+				map[string]string{"httpHeaderValue1": "fake-value"})
+			_, err := Resolve(schemaOf(t, ""), in)
+			assertConfigError(t, err, "jsonData.httpHeaderName1")
+		})
 	}
 }
 

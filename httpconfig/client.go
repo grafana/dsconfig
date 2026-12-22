@@ -3,7 +3,6 @@ package httpconfig
 import (
 	"context"
 	"fmt"
-	"maps"
 	"net/http"
 
 	"github.com/grafana/dsconfig/dsconfig"
@@ -12,8 +11,8 @@ import (
 )
 
 // NewClient returns an HTTP client for the instance. It does no network I/O.
-// Requests to anywhere other than the configured endpoint fail with a
-// *DestinationError.
+// Requests to anywhere other than the configured endpoint, or with credentials
+// in the URL, fail with a *DestinationError.
 //
 // ctx must carry the plugin request's Grafana config, which holds the secure
 // socks proxy settings.
@@ -65,12 +64,9 @@ func apply(opts *httpclient.Options, spec Spec) {
 	case MethodBearer:
 		opts.Header.Set("Authorization", "Bearer "+spec.Auth.Token.Reveal())
 	}
-	// A custom header overrides the auth method's header.
-	custom := http.Header{}
 	for _, h := range spec.Headers {
-		custom.Add(h.Name, h.Value.Reveal())
+		opts.Header.Add(h.Name, h.Value.Reveal())
 	}
-	maps.Copy(opts.Header, custom)
 
 	timeouts := httpclient.DefaultTimeoutOptions
 	if opts.Timeouts != nil {
@@ -93,5 +89,5 @@ func apply(opts *httpclient.Options, spec Spec) {
 	opts.TLS = &tlsOpts
 
 	opts.Middlewares = nil
-	opts.ConfigureMiddleware = restrictTo(spec.BaseURL, opts.ConfigureMiddleware)
+	opts.ConfigureMiddleware = restrictTo(onlyDestination(spec.BaseURL), opts.ConfigureMiddleware)
 }

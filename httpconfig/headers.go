@@ -2,6 +2,7 @@ package httpconfig
 
 import (
 	"cmp"
+	"net/http"
 	"regexp"
 	"slices"
 	"strconv"
@@ -13,9 +14,29 @@ import (
 
 const indexPlaceholder = "{index}"
 
-// headers reads custom headers through the storage mapping of the http.header
-// fields: names in jsonData, values in secureJsonData.
-func (r *resolver) headers() ([]Header, error) {
+// Headers that change where or how a request is carried, rather than describing
+// it, so a custom header cannot set them. The names are in canonical form.
+var reservedHeaders = []string{
+	"Connection", "Content-Length", "Host", "Keep-Alive", "Proxy-Authorization",
+	"Proxy-Connection", "Te", "Trailer", "Transfer-Encoding", "Upgrade",
+}
+
+// The keys the SDK stores custom headers under, and the first index it reads.
+const (
+	sdkHeaderName       = "httpHeaderName" + indexPlaceholder
+	sdkHeaderValue      = "httpHeaderValue" + indexPlaceholder
+	sdkHeaderStartIndex = 1
+)
+
+// headers reads custom headers, names in jsonData and values in secureJsonData:
+// first through the storage mapping of the http.header fields, then from any
+// pairs under the SDK's keys that those did not cover. The latter can be
+// configured on any instance, so they apply whether or not the schema declares
+// them.
+//
+// A custom Authorization header would replace the credentials of method, so it
+// is an error unless method is MethodNone.
+func (r *resolver) headers(method Method) ([]Header, error) {
 	var headers []Header
 	for _, f := range r.fields {
 		if f.Role != dsconfig.RoleHTTPHeader || f.Storage == nil || f.Storage.Type != dsconfig.IndexedPairMapping {
@@ -30,13 +51,17 @@ func (r *resolver) headers() ([]Header, error) {
 		if f.Storage.StartIndex != nil {
 			start = *f.Storage.StartIndex
 		}
-		pairs, err := r.headerPairs(key.Pattern, value.Pattern, start)
+		pairs, err := r.headerPairs(key.Pattern, value.Pattern, start, method)
 		if err != nil {
 			return nil, err
 		}
 		headers = append(headers, pairs...)
 	}
-	return headers, nil
+	pairs, err := r.headerPairs(sdkHeaderName, sdkHeaderValue, sdkHeaderStartIndex, method)
+	if err != nil {
+		return nil, err
+	}
+	return append(headers, pairs...), nil
 }
 
 // indexedPattern matches the keys of a storage pattern, capturing the index.
@@ -45,9 +70,9 @@ func indexedPattern(pattern string) *regexp.Regexp {
 	return regexp.MustCompile("^" + regexp.QuoteMeta(prefix) + `(\d+)` + regexp.QuoteMeta(suffix) + "$")
 }
 
-// headerPairs returns every stored pair in index order, including those after a
-// gap in the numbering.
-func (r *resolver) headerPairs(keyPattern, valuePattern string, start int) ([]Header, error) {
+// headerPairs returns every stored pair not read yet, in index order, including
+// those after a gap in the numbering.
+func (r *resolver) headerPairs(keyPattern, valuePattern string, start int, method Method) ([]Header, error) {
 	match := indexedPattern(keyPattern)
 
 	type found struct {
@@ -56,7 +81,7 @@ func (r *resolver) headerPairs(keyPattern, valuePattern string, start int) ([]He
 	}
 	var keys []found
 	for key := range r.jsonData {
-		if m := match.FindStringSubmatch(key); m != nil {
+		if m := match.FindStringSubmatch(key); m != nil && !r.handled["jsonData."+key] {
 			if index, err := strconv.Atoi(m[1]); err == nil && index >= start {
 				keys = append(keys, found{index, key, m[1]})
 			}
@@ -73,15 +98,31 @@ func (r *resolver) headerPairs(keyPattern, valuePattern string, start int) ([]He
 		if !ok {
 			return nil, configErrorf(path, "must be a %s", jsonString)
 		}
-		value := r.secure(strings.Replace(valuePattern, indexPlaceholder, k.digits, 1))
-		r.handled[path] = true
+		valueKey := strings.Replace(valuePattern, indexPlaceholder, k.digits, 1)
+		value := r.secure(valueKey)
+		r.handled[path], r.handled["secureJsonData."+valueKey] = true, true
 		if name == "" && value == "" {
 			continue
 		}
 		if !httpguts.ValidHeaderFieldName(name) || value == "" || !httpguts.ValidHeaderFieldValue(value) {
 			return nil, configErrorf(path, "needs a valid header name and value")
 		}
+		if err := checkHeaderName(path, name, method); err != nil {
+			return nil, err
+		}
 		headers = append(headers, Header{Name: name, Value: newSecret(value)})
 	}
 	return headers, nil
+}
+
+// checkHeaderName refuses a custom header that a client must not take from
+// settings. The error quotes the name only in a form listed here.
+func checkHeaderName(path, name string, method Method) error {
+	switch canonical := http.CanonicalHeaderKey(name); {
+	case slices.Contains(reservedHeaders, canonical):
+		return configErrorf(path, "the %s header cannot be set", canonical)
+	case method != MethodNone && canonical == "Authorization":
+		return configErrorf(path, "cannot set Authorization while %s auth is in use", method)
+	}
+	return nil
 }
