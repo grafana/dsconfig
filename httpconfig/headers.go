@@ -13,8 +13,18 @@ import (
 
 const indexPlaceholder = "{index}"
 
-// headers reads custom headers through the storage mapping of the http.header
-// fields: names in jsonData, values in secureJsonData.
+// The keys the SDK stores custom headers under, and the first index it reads.
+const (
+	sdkHeaderName       = "httpHeaderName" + indexPlaceholder
+	sdkHeaderValue      = "httpHeaderValue" + indexPlaceholder
+	sdkHeaderStartIndex = 1
+)
+
+// headers reads custom headers, names in jsonData and values in secureJsonData:
+// first through the storage mapping of the http.header fields, then from any
+// pairs under the SDK's keys that those did not cover. The latter can be
+// configured on any instance, so they apply whether or not the schema declares
+// them.
 func (r *resolver) headers() ([]Header, error) {
 	var headers []Header
 	for _, f := range r.fields {
@@ -36,7 +46,11 @@ func (r *resolver) headers() ([]Header, error) {
 		}
 		headers = append(headers, pairs...)
 	}
-	return headers, nil
+	pairs, err := r.headerPairs(sdkHeaderName, sdkHeaderValue, sdkHeaderStartIndex)
+	if err != nil {
+		return nil, err
+	}
+	return append(headers, pairs...), nil
 }
 
 // indexedPattern matches the keys of a storage pattern, capturing the index.
@@ -45,8 +59,8 @@ func indexedPattern(pattern string) *regexp.Regexp {
 	return regexp.MustCompile("^" + regexp.QuoteMeta(prefix) + `(\d+)` + regexp.QuoteMeta(suffix) + "$")
 }
 
-// headerPairs returns every stored pair in index order, including those after a
-// gap in the numbering.
+// headerPairs returns every stored pair not read yet, in index order, including
+// those after a gap in the numbering.
 func (r *resolver) headerPairs(keyPattern, valuePattern string, start int) ([]Header, error) {
 	match := indexedPattern(keyPattern)
 
@@ -56,7 +70,7 @@ func (r *resolver) headerPairs(keyPattern, valuePattern string, start int) ([]He
 	}
 	var keys []found
 	for key := range r.jsonData {
-		if m := match.FindStringSubmatch(key); m != nil {
+		if m := match.FindStringSubmatch(key); m != nil && !r.handled["jsonData."+key] {
 			if index, err := strconv.Atoi(m[1]); err == nil && index >= start {
 				keys = append(keys, found{index, key, m[1]})
 			}
@@ -73,8 +87,9 @@ func (r *resolver) headerPairs(keyPattern, valuePattern string, start int) ([]He
 		if !ok {
 			return nil, configErrorf(path, "must be a %s", jsonString)
 		}
-		value := r.secure(strings.Replace(valuePattern, indexPlaceholder, k.digits, 1))
-		r.handled[path] = true
+		valueKey := strings.Replace(valuePattern, indexPlaceholder, k.digits, 1)
+		value := r.secure(valueKey)
+		r.handled[path], r.handled["secureJsonData."+valueKey] = true, true
 		if name == "" && value == "" {
 			continue
 		}

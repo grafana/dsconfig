@@ -377,3 +377,32 @@ func TestClientRefusesURLsWithCredentials(t *testing.T) {
 		t.Errorf("the server received %d requests, want the one to /old", len(server.requests))
 	}
 }
+
+// Custom headers are sent even when the schema does not declare them, and only
+// to the configured server.
+func TestClientSendsCustomHeadersOnlyToTheEndpoint(t *testing.T) {
+	other := newRecorder(t, nil)
+	server := newRecorder(t, func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/away" {
+			http.Redirect(w, req, other.URL, http.StatusFound)
+		}
+	})
+	client := newClient(t, schemaOf(t, tokenFields), instance(server.URL, `{"httpHeaderName1": "X-Api-Key"}`,
+		map[string]string{"authToken": "fake-token", "httpHeaderValue1": "fake-key"}))
+
+	if err := get(client, server.URL); err != nil {
+		t.Fatal(err)
+	}
+	if got := server.requests[0].Header.Get("X-Api-Key"); got != "fake-key" {
+		t.Errorf("X-Api-Key = %q", got)
+	}
+	for _, target := range []string{server.URL + "/away", other.URL} {
+		var refused *DestinationError
+		if err := get(client, target); !errors.As(err, &refused) {
+			t.Errorf("%s: error = %v, want *DestinationError", target, err)
+		}
+	}
+	if len(other.requests) != 0 {
+		t.Errorf("the other server received %d requests", len(other.requests))
+	}
+}
