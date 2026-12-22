@@ -41,12 +41,13 @@ cd httpconfig
 GOWORK=off go run ./examples/quickstart
 ```
 
-It covers the auth methods `none`, `basic` and `bearer`, the base URL, the request timeout, custom headers, TLS skip verify, the destination guard, and whatever the SDK options already carry (certificates, PDC, connection tuning).
+It covers the auth methods `none`, `basic` and `bearer`, the base URL, the request timeout, custom headers, TLS skip verify, the destination guard with its [request policy](#request-policy), and whatever the SDK options already carry (certificates, PDC, connection tuning).
 
 Where it is narrower than the design below:
 
 - No expression is evaluated. With a virtual selector, the `*.enabled` flags decide. A selector that writes anything other than those flags is an error, and so is a stored selector with a value.
-- Only the base URL takes its schema default. A base URL is required, as there is no `WithAllowedHosts`.
+- Only the base URL takes its schema default. A base URL is required, as `WithAllowedHosts` is future work.
+- The request policy has one rule, the single destination. There are no allow or deny lists and no path or method rules.
 - CA and client certificates are applied by the SDK, so they must be stored under its keys. `Spec.TLS` only carries `InsecureSkipVerify`.
 - A connection setting is a field with an `auth.`, `tls.`, `transport.`, `endpoint.` or `http.` role, any field in `secureJsonData`, the root URL, or a key the SDK acts on. Indexed pairs are checked under their stored keys. There is no `WithHandledFields`.
 - No `forwardOAuth`, `apiKey`, OAuth2, SigV4, Azure or Google auth, and no forwarding of incoming headers.
@@ -141,8 +142,12 @@ func WithHandledFields(ids ...string) Option
 func WithoutResponseLimit() Option
 
 // WithAllowedHosts sets the destinations that may receive credentials,
-// each a scheme, host and port.
+// each a scheme, host and port. Future work.
 func WithAllowedHosts(hosts ...string) Option
+
+// WithDeniedHosts refuses destinations, even ones that are otherwise
+// allowed. Future work.
+func WithDeniedHosts(hosts ...string) Option
 ```
 
 `Options` checks the JSON types of the settings, then starts from `in.HTTPClientOptions(ctx)`, so metric labels, proxy options and TLS version toggles stay as they are. It then **replaces** basic auth, TLS material, SigV4, headers and the request timeout with what `Spec` says. There is no silent fallback to the fixed key names for those. It calls `Provider.New`, not `httpclient.New`, so the SDK's default middlewares remain.
@@ -194,7 +199,7 @@ PDC needs no role yet. The SDK reads `jsonData.enableSecureSocksProxy`, and the 
 
 | Area | Behaviour |
 | --- | --- |
-| Endpoint | A base URL is an absolute `http` or `https` URL. Anything else is a configuration error. Some plugins treat the base URL as optional: an instance without one has a nil `Spec.BaseURL` and needs an explicit `WithAllowedHosts` list. With neither, building the client is a configuration error. |
+| Endpoint | A base URL is an absolute `http` or `https` URL. Anything else is a configuration error. Some plugins treat the base URL as optional: an instance without one has a nil `Spec.BaseURL` and needs an explicit `WithAllowedHosts` list. With neither, building the client is a configuration error. `WithAllowedHosts` is future work, so until then a base URL is required. |
 | Auth | Exactly one method per instance. v1 covers `none`, `basic`, `bearer` and `forwardOAuth`. `apiKey` and OAuth2 follow. |
 | Unapplied settings | `Resolve` returns a configuration error for any connection field that has a value and that it cannot apply, unless the plugin lists it as handled with `WithHandledFields`. Nothing is dropped silently. Settings the builder takes from the SDK options (PDC, dial, keep-alive and pool tuning) count as applied. Whether a role is enough to mark a field as a connection setting is still to be settled. |
 | TLS | Client certificate and CA apply only when their flag is on. PEM that does not parse is an error. Verification is skipped only when `transport.tlsSkipVerify` is true. |
@@ -233,9 +238,24 @@ A method with no registered authenticator is a configuration error, never an una
 - **Secrets** are held as `Secret`. They are never logged, put in errors, bound to expressions or used as metric labels.
 - **Destination binding.** Credentials and secret headers are sent only to the scheme, host and port of the configured endpoint (and, for token exchange, the configured token URL). The check is a middleware that runs on every round trip, so it covers redirects. The builder must install it with `opts.ConfigureMiddleware`, keeping any function already set, and leave `Options.Middlewares` nil, adding its own middlewares (including `WithMiddlewares`) the same way. The guard then stays in place when a plugin overwrites `Middlewares` or calls `httpclient.New` directly. A gRPC client, or a separate client for token exchange, must have the binding applied to it explicitly.
 - **Redirects** to another destination are refused. Same-destination redirects are followed, with Go's limit of 10.
+- **Userinfo.** A base URL with userinfo (`user:password@`) is a configuration error, and a request or redirect URL with userinfo is refused, so it cannot take the place of the configured credentials.
 - **Changed endpoint.** The library sees only current settings. It cannot tell which host a stored secret was saved for. Binding a secret to that host needs a check where settings are saved (open question).
-- **Host restrictions.** The default allow list is the endpoint itself. A wider list has to be explicit. With no base URL there is no default, and the explicit list is what destination binding checks. The library does not block private address ranges, because data sources commonly live on private networks.
+- **Host restrictions.** The default allow list is the endpoint itself. A wider list has to be explicit. With no base URL there is no default, and the explicit list is what destination binding checks. Wider lists are future work: see [Request policy](#request-policy). The library does not block private address ranges, because data sources commonly live on private networks.
 - **TLS skip verify** is explicit in `Spec` and visible to callers.
+
+### Request policy
+
+The destination guard asks one internal policy whether a request may be sent. The policy sees the whole `*http.Request`, on every round trip. It has one rule today: allow the scheme, host and port of the base URL. A URL with userinfo is refused whatever the rules say.
+
+Later rules extend the policy on these terms. None of them is implemented.
+
+- **Default deny.** A request that no rule allows is refused.
+- **Deny beats allow.** A request that matches a deny rule is refused, whatever else allows it and whatever order the rules were added in.
+- **Rules compose.** A host rule names destinations. Path and method conditions narrow a rule further, so that one allow rule can mean `GET` below one path of one destination, and a deny rule can cover a whole host or one method on one path.
+- **Parsed components only.** A rule compares the scheme, host, port, path and method of the parsed request, never a raw string prefix: `https://api.example.test` is a string prefix of `https://api.example.test.other.test`.
+- **Path normalisation comes first.** Before path rules are added, the design has to define how dot segments (also percent-encoded), encoded separators such as `%2F` and `%5C`, repeated slashes and trailing slashes are treated, so that the rule and the server read the same path. A path that can be read two ways is refused. Paths match on whole segments, so `/api` does not cover `/apis`.
+
+Public options add rules, and the base URL stays the default allow rule. `WithAllowedHosts` allows further destinations, which then receive the credentials and custom headers too, and lets an instance without a base URL be built. `WithDeniedHosts` adds deny rules. Path and method rules would get options of their own.
 
 ## Conformance tests
 
