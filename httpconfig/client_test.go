@@ -78,9 +78,9 @@ func TestClientSendsConfiguredAuthAndHeaders(t *testing.T) {
 			want: map[string]string{"Authorization": "Basic ZmFrZS11c2VyOmZha2UtcGFzc3dvcmQ=", "X-Api-Key": "fake-key"},
 		},
 		{
-			name: "custom header overrides basic auth", schema: selector,
+			name: "custom Authorization header with no auth method", schema: selector,
 			in: func(u string) backend.DataSourceInstanceSettings {
-				return instance(u, authorization, map[string]string{"basicAuthPassword": "fake-password", "httpHeaderValue1": "fake-custom"}, basicAuth)
+				return instance(u, authorization, map[string]string{"httpHeaderValue1": "fake-custom"})
 			},
 			want: map[string]string{"Authorization": "fake-custom"},
 		},

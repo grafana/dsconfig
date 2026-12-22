@@ -2,6 +2,7 @@ package httpconfig
 
 import (
 	"cmp"
+	"net/http"
 	"regexp"
 	"slices"
 	"strconv"
@@ -25,7 +26,10 @@ const (
 // pairs under the SDK's keys that those did not cover. The latter can be
 // configured on any instance, so they apply whether or not the schema declares
 // them.
-func (r *resolver) headers() ([]Header, error) {
+//
+// A custom Authorization header would replace the credentials of method, so it
+// is an error unless method is MethodNone.
+func (r *resolver) headers(method Method) ([]Header, error) {
 	var headers []Header
 	for _, f := range r.fields {
 		if f.Role != dsconfig.RoleHTTPHeader || f.Storage == nil || f.Storage.Type != dsconfig.IndexedPairMapping {
@@ -40,13 +44,13 @@ func (r *resolver) headers() ([]Header, error) {
 		if f.Storage.StartIndex != nil {
 			start = *f.Storage.StartIndex
 		}
-		pairs, err := r.headerPairs(key.Pattern, value.Pattern, start)
+		pairs, err := r.headerPairs(key.Pattern, value.Pattern, start, method)
 		if err != nil {
 			return nil, err
 		}
 		headers = append(headers, pairs...)
 	}
-	pairs, err := r.headerPairs(sdkHeaderName, sdkHeaderValue, sdkHeaderStartIndex)
+	pairs, err := r.headerPairs(sdkHeaderName, sdkHeaderValue, sdkHeaderStartIndex, method)
 	if err != nil {
 		return nil, err
 	}
@@ -61,7 +65,7 @@ func indexedPattern(pattern string) *regexp.Regexp {
 
 // headerPairs returns every stored pair not read yet, in index order, including
 // those after a gap in the numbering.
-func (r *resolver) headerPairs(keyPattern, valuePattern string, start int) ([]Header, error) {
+func (r *resolver) headerPairs(keyPattern, valuePattern string, start int, method Method) ([]Header, error) {
 	match := indexedPattern(keyPattern)
 
 	type found struct {
@@ -95,6 +99,9 @@ func (r *resolver) headerPairs(keyPattern, valuePattern string, start int) ([]He
 		}
 		if !httpguts.ValidHeaderFieldName(name) || value == "" || !httpguts.ValidHeaderFieldValue(value) {
 			return nil, configErrorf(path, "needs a valid header name and value")
+		}
+		if method != MethodNone && http.CanonicalHeaderKey(name) == "Authorization" {
+			return nil, configErrorf(path, "cannot set Authorization while %s auth is in use", method)
 		}
 		headers = append(headers, Header{Name: name, Value: newSecret(value)})
 	}

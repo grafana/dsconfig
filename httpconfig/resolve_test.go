@@ -149,6 +149,16 @@ func TestResolveRefuses(t *testing.T) {
 		{"header without a name", instance(url, `{"httpHeaderName1": ""}`, map[string]string{"httpHeaderValue1": "fake-key"}), "jsonData.httpHeaderName1"},
 		{"invalid header value", instance(url, `{"httpHeaderName1": "X-Key"}`, map[string]string{"httpHeaderValue1": "fake\r\nkey"}), "jsonData.httpHeaderName1"},
 		{"header name that is not a string", instance(url, `{"httpHeaderName1": 1}`, nil), "jsonData.httpHeaderName1"},
+		{
+			"custom Authorization with basic auth",
+			instance(url, `{"httpHeaderName1": "Authorization"}`, map[string]string{"basicAuthPassword": "fake-password", "httpHeaderValue1": "fake-custom"}, basicAuth),
+			"jsonData.httpHeaderName1",
+		},
+		{
+			"custom Authorization in another case with basic auth",
+			instance(url, `{"httpHeaderName2": "aUTHORIZATION"}`, map[string]string{"basicAuthPassword": "fake-password", "httpHeaderValue2": "fake-custom"}, basicAuth),
+			"jsonData.httpHeaderName2",
+		},
 	}
 	schema := parseSchema(t, selectorSchemaJSON)
 	for _, tt := range tests {
@@ -299,6 +309,17 @@ func TestResolveCustomHeaders(t *testing.T) {
 			if !reflect.DeepEqual(got.Headers, tt.want) {
 				t.Errorf("Headers = %v, want %v", got.Headers, tt.want)
 			}
+		})
+	}
+}
+
+func TestResolveRefusesCustomAuthorizationWithBearerAuth(t *testing.T) {
+	for _, name := range []string{"Authorization", "authorization", "AUTHORIZATION"} {
+		t.Run(name, func(t *testing.T) {
+			in := instance("http://example.test", `{"httpHeaderName1": "`+name+`"}`,
+				map[string]string{"authToken": "fake-token", "httpHeaderValue1": "fake-custom"})
+			_, err := Resolve(schemaOf(t, tokenFields), in)
+			assertConfigError(t, err, "jsonData.httpHeaderName1")
 		})
 	}
 }

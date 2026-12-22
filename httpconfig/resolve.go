@@ -79,7 +79,7 @@ func Resolve(schema *dsconfig.Schema, in backend.DataSourceInstanceSettings) (Sp
 	if spec.RequestTimeout, err = r.timeout(); err != nil {
 		return Spec{}, err
 	}
-	if spec.Headers, err = r.headers(); err != nil {
+	if spec.Headers, err = r.headers(spec.Auth.Method); err != nil {
 		return Spec{}, err
 	}
 	if err := r.checkUnapplied(); err != nil {
