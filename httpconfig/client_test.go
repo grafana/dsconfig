@@ -253,7 +253,8 @@ func TestRestrictToKeepsExistingMiddlewareHook(t *testing.T) {
 	existing := func(_ httpclient.Options, m []httpclient.Middleware) []httpclient.Middleware {
 		return append(m, httpclient.CustomHeadersMiddleware())
 	}
-	got := restrictTo(&url.URL{Scheme: "http", Host: "example.test"}, existing)(httpclient.Options{}, nil)
+	policy := onlyDestination(&url.URL{Scheme: "http", Host: "example.test"})
+	got := restrictTo(policy, existing)(httpclient.Options{}, nil)
 	if len(got) != 2 || got[1].(httpclient.MiddlewareName).MiddlewareName() != guardName {
 		t.Errorf("middlewares = %v, want the existing one then the guard", got)
 	}

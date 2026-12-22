@@ -93,5 +93,5 @@ func apply(opts *httpclient.Options, spec Spec) {
 	opts.TLS = &tlsOpts
 
 	opts.Middlewares = nil
-	opts.ConfigureMiddleware = restrictTo(spec.BaseURL, opts.ConfigureMiddleware)
+	opts.ConfigureMiddleware = restrictTo(onlyDestination(spec.BaseURL), opts.ConfigureMiddleware)
 }
