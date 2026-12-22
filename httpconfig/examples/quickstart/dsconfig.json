@@ -1,0 +1,31 @@
+{
+  "schemaVersion": "v1",
+  "pluginType": "example-api-datasource",
+  "pluginName": "Example API",
+  "fields": [
+    {
+      "id": "jsonData_url",
+      "key": "url",
+      "valueType": "string",
+      "target": "jsonData",
+      "role": "endpoint.baseUrl",
+      "defaultValue": "https://api.example.test"
+    },
+    {
+      "id": "secureJsonData_apiToken",
+      "key": "apiToken",
+      "valueType": "string",
+      "target": "secureJsonData",
+      "role": "auth.bearer.token",
+      "required": true
+    },
+    {
+      "id": "jsonData_timeout",
+      "key": "timeout",
+      "valueType": "number",
+      "target": "jsonData",
+      "role": "transport.timeoutSeconds",
+      "defaultValue": 30
+    }
+  ]
+}
