@@ -33,6 +33,8 @@ func main() {
 }
 
 func run(ctx context.Context, out io.Writer) error {
+	printf := func(format string, args ...any) { _, _ = fmt.Fprintf(out, format, args...) }
+
 	// A stand-in for a different host. It must never be reached.
 	reached := 0
 	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached++ }))
@@ -57,7 +59,7 @@ func run(ctx context.Context, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "1. schema   %s, %d fields\n", schema.PluginName, len(schema.Fields))
+	printf("1. schema   %s, %d fields\n", schema.PluginName, len(schema.Fields))
 
 	// 2. What Grafana hands the plugin for one instance.
 	settings := backend.DataSourceInstanceSettings{
@@ -65,14 +67,14 @@ func run(ctx context.Context, out io.Writer) error {
 		JSONData:                []byte(fmt.Sprintf(`{"url": %q, "orgSlug": "example-org", "timeout": 5}`, sentry.URL)),
 		DecryptedSecureJSONData: map[string]string{"authToken": fakeToken},
 	}
-	fmt.Fprintf(out, "2. settings jsonData %s\n", settings.JSONData)
+	printf("2. settings jsonData %s\n", settings.JSONData)
 
 	// 3. Schema and settings resolve to a typed spec. Secrets do not print.
 	spec, err := httpconfig.Resolve(schema, settings)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "3. spec     baseURL=%s method=%s token=%v timeout=%s\n",
+	printf("3. spec     baseURL=%s method=%s token=%v timeout=%s\n",
 		spec.BaseURL, spec.Auth.Method, spec.Auth.Token, spec.RequestTimeout)
 
 	// 4. The client. The plugin builds URLs and sends requests as usual.
@@ -89,7 +91,7 @@ func run(ctx context.Context, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "4. request  %s %s\n", res.Status, body)
+	printf("4. request  %s %s\n", res.Status, body)
 
 	// 5. A redirect to another host is refused before anything is sent.
 	res, err = client.Get(spec.BaseURL.JoinPath("moved").String())
@@ -97,11 +99,11 @@ func run(ctx context.Context, out io.Writer) error {
 		_ = res.Body.Close()
 		return fmt.Errorf("the redirect was followed")
 	}
-	fmt.Fprintf(out, "5. redirect %v\n            requests received by the other host: %d\n", err, reached)
+	printf("5. redirect %v\n            requests received by the other host: %d\n", err, reached)
 
 	// 6. A setting that cannot be applied stops the client being built.
 	settings.BasicAuthEnabled = true
 	_, err = httpconfig.NewClient(ctx, schema, settings)
-	fmt.Fprintf(out, "6. refused  %v\n", err)
+	printf("6. refused  %v\n", err)
 	return nil
 }

@@ -39,11 +39,16 @@ func (r *resolver) headers() ([]Header, error) {
 	return headers, nil
 }
 
+// indexedPattern matches the keys of a storage pattern, capturing the index.
+func indexedPattern(pattern string) *regexp.Regexp {
+	prefix, suffix, _ := strings.Cut(pattern, indexPlaceholder)
+	return regexp.MustCompile("^" + regexp.QuoteMeta(prefix) + `(\d+)` + regexp.QuoteMeta(suffix) + "$")
+}
+
 // headerPairs returns every stored pair in index order, including those after a
 // gap in the numbering.
 func (r *resolver) headerPairs(keyPattern, valuePattern string, start int) ([]Header, error) {
-	prefix, suffix, _ := strings.Cut(keyPattern, indexPlaceholder)
-	match := regexp.MustCompile("^" + regexp.QuoteMeta(prefix) + `(\d+)` + regexp.QuoteMeta(suffix) + "$")
+	match := indexedPattern(keyPattern)
 
 	type found struct {
 		index       int
@@ -76,7 +81,7 @@ func (r *resolver) headerPairs(keyPattern, valuePattern string, start int) ([]He
 		if !httpguts.ValidHeaderFieldName(name) || value == "" || !httpguts.ValidHeaderFieldValue(value) {
 			return nil, configErrorf(path, "needs a valid header name and value")
 		}
-		headers = append(headers, Header{Name: name, Value: Secret{value}})
+		headers = append(headers, Header{Name: name, Value: newSecret(value)})
 	}
 	return headers, nil
 }

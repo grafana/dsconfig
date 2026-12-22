@@ -57,7 +57,7 @@ func TestResolve(t *testing.T) {
 		{
 			name: "basic auth",
 			in:   instance(url, `{}`, basicSecret, basicAuth),
-			want: Spec{Auth: Auth{Method: MethodBasic, Username: "fake-user", Password: Secret{"fake-password"}}},
+			want: Spec{Auth: Auth{Method: MethodBasic, Username: "fake-user", Password: newSecret("fake-password")}},
 		},
 		{
 			name: "stored credentials are ignored when basic auth is off",
@@ -89,7 +89,7 @@ func TestResolve(t *testing.T) {
 			in: instance(url, `{"httpHeaderName10": "X-Ten", "httpHeaderName2": "X-Two", "httpHeaderName4": ""}`,
 				map[string]string{"httpHeaderValue2": "two", "httpHeaderValue10": "ten", "httpHeaderValue3": "left over"}),
 			want: Spec{Auth: Auth{Method: MethodNone}, Headers: []Header{
-				{Name: "X-Two", Value: Secret{"two"}}, {Name: "X-Ten", Value: Secret{"ten"}},
+				{Name: "X-Two", Value: newSecret("two")}, {Name: "X-Ten", Value: newSecret("ten")},
 			}},
 		},
 		{
@@ -220,6 +220,22 @@ func TestResolveRefusesBySchema(t *testing.T) {
 			jsonData: `{"timeout": 1, "timeoutInSeconds": 2}`, field: "jsonData.timeoutInSeconds",
 		},
 		{
+			name: "query parameters in indexed pairs",
+			fields: `,{"id": "q", "key": "queryParams", "valueType": "array", "target": "jsonData", "role": "http.query",
+				"item": {"valueType": "object"}, "storage": {"type": "indexedPair",
+				"key": {"target": "jsonData", "pattern": "queryName{index}"},
+				"value": {"target": "secureJsonData", "pattern": "queryValue{index}"}}}`,
+			jsonData: `{"queryName1": "key"}`, secure: map[string]string{"queryValue1": "fake-key"}, field: "jsonData.queryName1",
+		},
+		{
+			name: "header below the start index",
+			fields: `,{"id": "h", "key": "headers", "valueType": "array", "target": "jsonData", "role": "http.header",
+				"item": {"valueType": "object"}, "storage": {"type": "indexedPair", "startIndex": 1,
+				"key": {"target": "jsonData", "pattern": "headerName{index}"},
+				"value": {"target": "secureJsonData", "pattern": "headerValue{index}"}}}`,
+			jsonData: `{"headerName0": "X-Key"}`, secure: map[string]string{"headerValue0": "fake-key"}, field: "jsonData.headerName0",
+		},
+		{
 			name:     "header setting the schema does not declare",
 			jsonData: `{"httpHeaderName1": "X-Key"}`, field: "jsonData.httpHeaderName1",
 		},
@@ -258,12 +274,12 @@ func TestResolveSoleAuthMethod(t *testing.T) {
 	}{
 		{
 			name: "bearer token", fields: tokenFields, secure: map[string]string{"authToken": "fake-token"},
-			want: Auth{Method: MethodBearer, Token: Secret{"fake-token"}},
+			want: Auth{Method: MethodBearer, Token: newSecret("fake-token")},
 		},
 		{
 			name: "basic without a flag", fields: userAndPassword, jsonData: `{"username": "fake-user"}`,
 			secure: map[string]string{"password": "fake-password"},
-			want:   Auth{Method: MethodBasic, Username: "fake-user", Password: Secret{"fake-password"}},
+			want:   Auth{Method: MethodBasic, Username: "fake-user", Password: newSecret("fake-password")},
 		},
 		{name: "no auth fields", want: Auth{Method: MethodNone}},
 	}
@@ -273,7 +289,7 @@ func TestResolveSoleAuthMethod(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.Auth != tt.want {
+			if !reflect.DeepEqual(got.Auth, tt.want) {
 				t.Errorf("Auth = %#v, want %#v", got.Auth, tt.want)
 			}
 		})
@@ -332,4 +348,14 @@ func TestResolveBaseURLDefault(t *testing.T) {
 			t.Errorf("%s: BaseURL = %q, want %q", jsonData, got, want)
 		}
 	}
+}
+
+// A root URL that the schema does not read must not be dropped in favour of the
+// default.
+func TestResolveRefusesAnUnreadRootURL(t *testing.T) {
+	schema := parseSchema(t, []byte(`{"schemaVersion": "v1", "pluginType": "t", "pluginName": "T", "fields": [
+		{"id": "url", "key": "url", "valueType": "string", "target": "jsonData", "role": "endpoint.baseUrl",
+		 "defaultValue": "https://example.test"}]}`))
+	_, err := Resolve(schema, instance("http://self.hosted", `{}`, nil))
+	assertConfigError(t, err, "root.url")
 }

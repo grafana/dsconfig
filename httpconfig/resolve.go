@@ -27,7 +27,7 @@ const (
 // sdkPaths are settings that change how a client connects, whether or not a
 // schema declares them. Each must be applied or switched off.
 var sdkPaths = []string{
-	"root.basicAuth", "root.user",
+	"root.url", "root.basicAuth", "root.user",
 	"jsonData.basicAuth", "jsonData.oauthPassThru", "jsonData.sigV4Auth",
 	"jsonData.tlsSkipVerify", pathTLSAuth, pathTLSWithCA,
 	"jsonData.timeout", "jsonData.keepCookies",
@@ -189,8 +189,7 @@ func (r *resolver) auth() (Auth, error) {
 	}
 	// Credentials stored for basic auth are switched off by its flag.
 	if r.hasRole(dsconfig.RoleAuthBasicEnabled) {
-		r.take(dsconfig.RoleAuthBasicUsername)
-		r.take(dsconfig.RoleAuthBasicPassword)
+		r.switchOff(dsconfig.RoleAuthBasicUsername, dsconfig.RoleAuthBasicPassword)
 	}
 	return none, nil
 }
@@ -236,7 +235,7 @@ func (r *resolver) basic() (Auth, error) {
 		return Auth{}, configErrorf("auth.basic", "username and password are both required")
 	}
 	r.handled["root.user"] = true // the schema's username replaces it
-	return Auth{Method: MethodBasic, Username: username, Password: Secret{password}}, nil
+	return Auth{Method: MethodBasic, Username: username, Password: newSecret(password)}, nil
 }
 
 func (r *resolver) bearer() (Auth, error) {
@@ -248,7 +247,16 @@ func (r *resolver) bearer() (Auth, error) {
 	if !ok || !httpguts.ValidHeaderFieldValue(token) {
 		return Auth{}, configErrorf(path, "a valid bearer token is required")
 	}
-	return Auth{Method: MethodBearer, Token: Secret{token}}, nil
+	return Auth{Method: MethodBearer, Token: newSecret(token)}, nil
+}
+
+// switchOff marks the fields with these roles as not in use.
+func (r *resolver) switchOff(roles ...dsconfig.Role) {
+	for _, f := range r.fields {
+		if slices.Contains(roles, f.Role) {
+			r.handled[f.Path()] = true
+		}
+	}
 }
 
 func (r *resolver) hasRole(role dsconfig.Role) bool {
@@ -353,29 +361,76 @@ func (r *resolver) timeout() (time.Duration, error) {
 
 // checkUnapplied fails if a configured connection setting is not handled.
 func (r *resolver) checkUnapplied() error {
-	var paths []string
 	for _, f := range r.fields {
-		// Every stored secret counts, with or without a role.
-		if *f.Target == dsconfig.SecureJSONTarget || slices.ContainsFunc(connectionRoles, func(prefix string) bool {
-			return strings.HasPrefix(string(f.Role), prefix)
-		}) {
-			if !r.handled[f.Path()] && hasValue(r.lookup(f)) {
-				return unapplied(f.Path())
+		if !isConnection(f) {
+			continue
+		}
+		if !r.handled[f.Path()] && hasValue(r.lookup(f)) {
+			return unapplied(f.Path())
+		}
+		// Indexed pairs are stored under keys of their own, not at the path.
+		for _, path := range r.indexedKeys(f) {
+			if !r.handled[path] && hasValue(r.at(path)) {
+				return unapplied(path)
 			}
 		}
 	}
+	var headerKeys []string
 	for key := range r.jsonData {
 		if headerNameKey.MatchString(key) {
-			paths = append(paths, "jsonData."+key)
+			headerKeys = append(headerKeys, "jsonData."+key)
 		}
 	}
-	slices.Sort(paths)
-	for _, path := range slices.Concat(sdkPaths, paths) {
+	slices.Sort(headerKeys)
+	for _, path := range slices.Concat(sdkPaths, headerKeys) {
 		if !r.handled[path] && hasValue(r.at(path)) {
 			return unapplied(path)
 		}
 	}
 	return nil
+}
+
+// isConnection reports whether a field is a connection setting. Every stored
+// secret counts, with or without a role.
+func isConnection(f dsconfig.ConfigField) bool {
+	secretPair := f.Storage != nil && f.Storage.Value != nil && f.Storage.Value.Target == dsconfig.SecureJSONTarget
+	return *f.Target == dsconfig.SecureJSONTarget || secretPair ||
+		slices.ContainsFunc(connectionRoles, func(prefix string) bool {
+			return strings.HasPrefix(string(f.Role), prefix)
+		})
+}
+
+// indexedKeys returns the stored paths that match the key pattern of an indexed
+// pair field, and, except for headers, its value pattern. A header value without
+// a name sends nothing and is left over from a removed header.
+func (r *resolver) indexedKeys(f dsconfig.ConfigField) []string {
+	if f.Storage == nil || f.Storage.Type != dsconfig.IndexedPairMapping {
+		return nil
+	}
+	mappings := []*dsconfig.MappingField{f.Storage.Key}
+	if f.Role != dsconfig.RoleHTTPHeader {
+		mappings = append(mappings, f.Storage.Value)
+	}
+	var paths []string
+	for _, m := range mappings {
+		match := indexedPattern(m.Pattern)
+		add := func(key string) {
+			if match.MatchString(key) {
+				paths = append(paths, string(m.Target)+"."+key)
+			}
+		}
+		if m.Target == dsconfig.SecureJSONTarget {
+			for key := range r.in.DecryptedSecureJSONData {
+				add(key)
+			}
+		} else {
+			for key := range r.jsonData {
+				add(key)
+			}
+		}
+	}
+	slices.Sort(paths)
+	return paths
 }
 
 func unapplied(path string) error {

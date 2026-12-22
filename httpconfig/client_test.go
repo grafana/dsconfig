@@ -15,6 +15,7 @@ import (
 	"github.com/grafana/grafana-plugin-sdk-go/backend"
 	"github.com/grafana/grafana-plugin-sdk-go/backend/httpclient"
 	"github.com/grafana/grafana-plugin-sdk-go/backend/proxy"
+	"github.com/grafana/grafana-plugin-sdk-go/config"
 )
 
 // recorder is a server that keeps the requests it receives.
@@ -325,7 +326,7 @@ func TestClientSecureSocksProxy(t *testing.T) {
 		assertConfigError(t, err, "jsonData.enableSecureSocksProxy")
 	})
 	t.Run("available", func(t *testing.T) {
-		ctx := backend.WithGrafanaConfig(context.Background(), backend.NewGrafanaCfg(map[string]string{
+		ctx := config.WithGrafanaConfig(context.Background(), config.NewGrafanaCfg(map[string]string{
 			proxy.PluginSecureSocksProxyEnabled:       "true",
 			proxy.PluginSecureSocksProxyAllowInsecure: "true",
 			proxy.PluginSecureSocksProxyProxyAddress:  "127.0.0.1:1", // nothing listens

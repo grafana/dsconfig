@@ -8,10 +8,20 @@ import (
 const redacted = "[redacted]"
 
 // Secret holds a sensitive value. It prints and marshals as "[redacted]".
-type Secret struct{ v string }
+//
+// The value sits behind a pointer, which fmt does not follow when it cannot call
+// Format, as with an unexported struct field.
+type Secret struct{ v *string }
+
+func newSecret(v string) Secret { return Secret{&v} }
 
 // Reveal returns the value.
-func (s Secret) Reveal() string { return s.v }
+func (s Secret) Reveal() string {
+	if s.v == nil {
+		return ""
+	}
+	return *s.v
+}
 
 // String implements fmt.Stringer.
 func (Secret) String() string { return redacted }

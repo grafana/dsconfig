@@ -29,8 +29,9 @@ func NewClient(ctx context.Context, schema *dsconfig.Schema, in backend.DataSour
 }
 
 // Options returns the SDK options NewClient builds from, for callers that add
-// their own middleware. Leave Middlewares nil and add to ConfigureMiddleware,
-// so that the destination guard stays in place.
+// their own middleware. Leave Middlewares nil, so that the destination guard
+// stays in place. The guard is the last middleware ConfigureMiddleware adds: add
+// yours before it, as one added after it can change the URL unchecked.
 func Options(ctx context.Context, schema *dsconfig.Schema, in backend.DataSourceInstanceSettings) (httpclient.Options, error) {
 	spec, err := Resolve(schema, in)
 	if err != nil {
