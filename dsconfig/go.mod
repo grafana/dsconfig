@@ -1,6 +1,6 @@
 module github.com/grafana/dsconfig/dsconfig
 
-go 1.27.3
+go 1.27.5
 
 require (
 	github.com/grafana/grafana-plugin-sdk-go v0.303.3

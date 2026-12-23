@@ -1,6 +1,6 @@
 module github.com/grafana/dsconfig/schema
 
-go 1.27.3
+go 1.27.5
 
 require (
 	github.com/grafana/dsconfig/dsconfig v0.0.14
